@@ -12,11 +12,11 @@
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
   
-  <link rel="stylesheet" href="common.css?v=20261124-v63" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
-  <script src="app.js?v=20261124-v63" integrity="sha256-645vPH4MTgjeU6LL/7P8zH4puZsFIZ7Eb6v1qkerz0U= sha256-DrLryngbE0hXO0PbjL3Wf8gZA3tWX2/w50QS/ApI68U=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
-  <script src="owner-platform.js?v=20261124-v63" integrity="sha256-9NMxbN/nLqDtbnU61091juoQouSv3egfSKXP+W/svSk= sha256-mcbxkbvK1YuwqASWD5iBdNV39empv7e0QH4E3FLqWXk="></script>
-  <script src="vendor/qr/qrcode.js?v=20261124-v63" integrity="sha256-GK45n4EYK8nekW6cd7GV3yDMWNby1VpisIWimfG/F4A= sha256-S2Ezy7WhPs3CbPqJfQ2ve7mwgjIDLN04HoLyuvNlO18="></script>
-  <script src="owner-platform-ui.js?v=20261124-v63" integrity="sha256-2OO4HdBz23SzrkOtQJ2X9EZvncQBzU4c2ar0jaPU0Fs= sha256-TvDuQK/f1ZV9Nc9FUM8gfo5FBI3bfh70a/123/S34zI="></script>
+  <link rel="stylesheet" href="common.css?v=20261130-v638" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
+  <script src="app.js?v=20261130-v638" integrity="sha256-tbNZb/G42Uj5SgQYeacxGFiloiBtL/Dyxb4Xe3h89ac= sha256-FXB7qzJ/EsSMIuOAimyUp+Gt0LQomisQoBnqR6vOMWk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <script src="owner-platform.js?v=20261130-v638" integrity="sha256-9NMxbN/nLqDtbnU61091juoQouSv3egfSKXP+W/svSk= sha256-mcbxkbvK1YuwqASWD5iBdNV39empv7e0QH4E3FLqWXk="></script>
+  <script src="vendor/qr/qrcode.js?v=20261130-v638" integrity="sha256-GK45n4EYK8nekW6cd7GV3yDMWNby1VpisIWimfG/F4A= sha256-S2Ezy7WhPs3CbPqJfQ2ve7mwgjIDLN04HoLyuvNlO18="></script>
+  <script src="owner-platform-ui.js?v=20261130-v638" integrity="sha256-ByH0fhs7cvQWcZ7OYwlun4q5JQIYz9xkAe5+2/dJyUU= sha256-YsCh6oItrl5TYLlhMAAYFx0hcVi1MquxuP6rBvi0gRk="></script>
   <script src="theme.js"></script>
 
   <style>
@@ -58,18 +58,23 @@
       showLoading("読込中", "読み込み中…");
     }
 
+    const generation = ringDetailLoadGeneration_;
     setTimeout(() => {
+      if (generation !== ringDetailLoadGeneration_) return;
       const logs = getLogs();
       const log = logs.find(l => l.log_id == logId);
 
       if (!log) {
-        document.getElementById("content").innerHTML = `
-          <div class="card" style="text-align:center; color:var(--muted); font-weight:800;">
-            データが見つかりませんでした。
-          </div>`;
-        hideLoading();
+        var absentMsg = (ringHistoryDetailLastSync_ && ringHistoryDetailLastSync_.ok)
+          ? ringDetailUserMessageRevoked_()
+          : (ringHistoryDetailLastSync_ && !ringHistoryDetailLastSync_.ok)
+            ? ringDetailUserMessageSyncFailed_(ringHistoryDetailLastSync_)
+            : 'データが見つかりませんでした。';
+        ringHistoryDetailBlockView_(absentMsg);
         return;
       }
+
+      if (typeof ringDetailBeginAuthorizedView_ === 'function') ringDetailBeginAuthorizedView_(vin, logId);
 
       var visToggle = (window.ringOwnerPlatformUi && log) ? window.ringOwnerPlatformUi.buildDetailVisibilityToggle(log) : '';
       document.getElementById("content").innerHTML = visToggle + `
@@ -112,7 +117,13 @@
       var edit = document.getElementById('editHistoryLink');
       if (log.historyContentEditable) {
         edit.hidden = false;
+        edit.removeAttribute('disabled');
+        edit.style.display = '';
         edit.href = 'factory_edit_detail.html?' + new URLSearchParams({ vin: vin, log_id: logId });
+      } else {
+        edit.hidden = true;
+        edit.removeAttribute('href');
+        edit.style.display = 'none';
       }
       if (window.ringOwnerPlatformUi) {
         window.ringOwnerPlatformUi.wireDetailVisibilityToggle(log, vin);
@@ -123,40 +134,19 @@
     }, showOverlay === false ? 0 : 300);
   }
 
-  function ringHistoryDetailBackgroundSync_() {
-    if (!vin || typeof syncMaintenanceHistoryForVin !== 'function') return;
-    var prevSig = '';
-    if (logId && typeof ringMaintenanceLogsSignature_ === 'function') {
-      var log0 = getLogs().find(function (l) { return l.log_id == logId; });
-      if (log0) prevSig = ringMaintenanceLogsSignature_([log0]);
-    }
-    syncMaintenanceHistoryForVin(vin).then(function (syncResult) {
-      if (!syncResult || syncResult.ok !== true) return;
-      if (!logId || typeof ringMaintenanceLogsSignature_ !== 'function') {
-        render(false);
-        return;
-      }
-      var log1 = getLogs().find(function (l) { return l.log_id == logId; });
-      if (!log1) return;
-      var newSig = ringMaintenanceLogsSignature_([log1]);
-      if (newSig !== prevSig) render(false);
-    }).catch(function () { /* ignore */ });
+  var ringHistoryDetailLastSync_ = null;
+
+  function ringHistoryDetailBlockView_(message) {
+    var content = document.getElementById('content');
+    ringDetailClearView_({ contentEl: content, message: message || ringDetailUserMessageRevoked_() });
+    hideLoading();
   }
 
-  async function loadAndRender() {
-    var content = document.getElementById('content');
-    content.textContent = '履歴を確認中…';
-    var result = await syncMaintenanceHistoryForVin(vin);
-    if (!result.ok) {
-      var detMsg = (typeof ringMaintenanceSyncUserMessage_ === 'function')
-        ? ringMaintenanceSyncUserMessage_(result)
-        : '履歴を取得できませんでした。通信を確認して再読み込みしてください。';
-      content.textContent = detMsg || '履歴を取得できませんでした。通信を確認して再読み込みしてください。';
-      return;
-    }
-    render(false);
-  }
-  window.addEventListener('ring-auth-context-changed', loadAndRender);
+  window.ringDetailBlockPage_ = ringHistoryDetailBlockView_;
+  window.ringDetailRerenderAuthorized_ = function () { render(false); };
+  function loadAndRender() { return ringReloadAuthorizedDetail_(vin, logId); }
+  window.ringDetailPageReloadAfterBfCache_ = loadAndRender;
+  function ringHistoryDetailBackgroundSync_() { return loadAndRender(); }
   window.addEventListener('DOMContentLoaded', loadAndRender);
 </script>
 

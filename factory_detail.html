@@ -12,11 +12,11 @@
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
   
-  <link rel="stylesheet" href="common.css?v=20261124-v63" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
-  <script src="app.js?v=20261124-v63" integrity="sha256-645vPH4MTgjeU6LL/7P8zH4puZsFIZ7Eb6v1qkerz0U= sha256-DrLryngbE0hXO0PbjL3Wf8gZA3tWX2/w50QS/ApI68U=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <link rel="stylesheet" href="common.css?v=20261130-v638" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
+  <script src="app.js?v=20261130-v638" integrity="sha256-tbNZb/G42Uj5SgQYeacxGFiloiBtL/Dyxb4Xe3h89ac= sha256-FXB7qzJ/EsSMIuOAimyUp+Gt0LQomisQoBnqR6vOMWk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
   <script src="theme.js"></script>
-  <script src="owner-platform.js?v=20261124-v63" integrity="sha256-9NMxbN/nLqDtbnU61091juoQouSv3egfSKXP+W/svSk= sha256-mcbxkbvK1YuwqASWD5iBdNV39empv7e0QH4E3FLqWXk="></script>
-  <script src="owner-platform-ui.js?v=20261124-v63" integrity="sha256-2OO4HdBz23SzrkOtQJ2X9EZvncQBzU4c2ar0jaPU0Fs= sha256-TvDuQK/f1ZV9Nc9FUM8gfo5FBI3bfh70a/123/S34zI="></script>
+  <script src="owner-platform.js?v=20261130-v638" integrity="sha256-9NMxbN/nLqDtbnU61091juoQouSv3egfSKXP+W/svSk= sha256-mcbxkbvK1YuwqASWD5iBdNV39empv7e0QH4E3FLqWXk="></script>
+  <script src="owner-platform-ui.js?v=20261130-v638" integrity="sha256-ByH0fhs7cvQWcZ7OYwlun4q5JQIYz9xkAe5+2/dJyUU= sha256-YsCh6oItrl5TYLlhMAAYFx0hcVi1MquxuP6rBvi0gRk="></script>
   
   <style>
     /* ========================================
@@ -113,6 +113,8 @@
       <div id="ring-detail-vis-host" class="ring-vis-header-slot"></div>
     </div>
 
+    <div id="factoryDetailStatus" class="field-stacked spaced" role="alert" style="display:none;margin:0 16px;"></div>
+
     <div class="field-inline single-row">
       <span class="label">車台番号(VIN)</span>
       <span class="value" id="outVin">---</span>
@@ -185,9 +187,44 @@
   </div>
 
   <script>
+    var ringFactoryDetailLastSync_ = null;
+
+    function ringFactoryDetailIds_() {
+      return ['outTitle', 'outDate', 'outVin', 'outModel', 'outEngine', 'outClass', 'outTypeDesig', 'outShaken', 'outMileage', 'outFactory', 'outParts', 'outMemo'];
+    }
+
+    function ringFactoryDetailBlockView_(message) {
+      var msg = message || ringDetailUserMessageRevoked_();
+      ringDetailClearView_({
+        afterClear: function () {
+          ringFactoryDetailIds_().forEach(function (id) {
+            var el = document.getElementById(id);
+            if (!el) return;
+            if (id === 'outParts') el.innerHTML = '---';
+            else el.textContent = '---';
+          });
+          document.getElementById('photoSection').style.display = 'none';
+          document.getElementById('editArea').innerHTML = '';
+          var status = document.getElementById('factoryDetailStatus');
+          if (status) {
+            status.style.display = 'block';
+            status.replaceChildren();
+            var lbl = document.createElement('span');
+            lbl.className = 'label';
+            lbl.textContent = 'お知らせ';
+            var val = document.createElement('div');
+            val.className = 'value';
+            val.textContent = msg;
+            status.appendChild(lbl);
+            status.appendChild(val);
+          }
+        }
+      });
+      hideLoading();
+    }
+
     function paintFactoryDetail_(vinParam, logIdParam, backUrl) {
       const vehicles = safeJsonParse(localStorage.getItem('nappy_vehicles_v1'), []);
-      const logs = ringReadableHistoryRows_();
       const currentProfile = typeof getCurrentProfile === "function" ? getCurrentProfile() : null;
       let vehicle = null;
       if (currentProfile && typeof ringFindLocalVehicleByOwner_ === "function") {
@@ -196,9 +233,18 @@
         const idx = ringFindLocalVehicleIndexByOwner_(vehicles, vinParam, currentProfile);
         vehicle = idx >= 0 ? vehicles[idx] : null;
       }
-      const log = logs.find(l => l.log_id === logIdParam);
+      const log = ringDetailFindAuthorizedLog_(vinParam, logIdParam);
 
       if (!log) return false;
+
+      if (typeof ringDetailBeginAuthorizedView_ === 'function') ringDetailBeginAuthorizedView_(vinParam, logIdParam);
+      var status = document.getElementById('factoryDetailStatus');
+      if (status) { status.style.display = 'none'; status.innerHTML = ''; }
+      document.querySelectorAll('.ring-btn-print-sheet').forEach(function (btn) {
+        btn.removeAttribute('disabled');
+        btn.style.display = '';
+        btn.removeAttribute('aria-hidden');
+      });
 
       if (window.ringOwnerPlatformUi) {
         var vh = document.getElementById('ring-detail-vis-host');
@@ -273,22 +319,20 @@
       return true;
     }
 
-    function ringFactoryDetailBackgroundSync_(vinParam, logIdParam) {
-      if (!vinParam || typeof syncMaintenanceHistoryForVin !== 'function') return;
-      var logs0 = ringReadableHistoryRows_();
-      var log0 = logs0.find(function (l) { return l.log_id === logIdParam; });
-      var prevSig = (log0 && typeof ringMaintenanceLogsSignature_ === 'function')
-        ? ringMaintenanceLogsSignature_([log0]) : '';
-      syncMaintenanceHistoryForVin(vinParam).then(function (syncResult) {
-        if (!syncResult || syncResult.ok !== true) return;
-        var logs1 = ringReadableHistoryRows_();
-        var log1 = logs1.find(function (l) { return l.log_id === logIdParam; });
-        if (!log1) return;
-        var newSig = typeof ringMaintenanceLogsSignature_ === 'function'
-          ? ringMaintenanceLogsSignature_([log1]) : '';
-        if (newSig !== prevSig) paintFactoryDetail_(vinParam, logIdParam, '');
-      }).catch(function () { /* ignore */ });
+    window.ringDetailBlockPage_ = ringFactoryDetailBlockView_;
+    window.ringDetailRerenderAuthorized_ = function (log) {
+      paintFactoryDetail_(log.vin, String(log.log_id), '');
+    };
+    function ringFactoryDetailLoadAuthorized_(vin, logId) {
+      return ringReloadAuthorizedDetail_(vin, logId);
     }
+    function ringFactoryDetailBackgroundSync_(vin, logId) {
+      return ringFactoryDetailLoadAuthorized_(vin, logId);
+    }
+    window.ringDetailPageReloadAfterBfCache_ = function () {
+      const params = new URLSearchParams(location.search);
+      return ringFactoryDetailLoadAuthorized_(params.get('vin'), params.get('log_id'));
+    };
 
     document.addEventListener("DOMContentLoaded", () => {
       const params = new URLSearchParams(window.location.search);
@@ -305,23 +349,8 @@
         return;
       }
 
-      var logsCached = ringReadableHistoryRows_();
-      var hasCachedLog = logsCached.some(function (l) { return l.log_id === logIdParam; });
+      ringFactoryDetailLoadAuthorized_(vinParam, logIdParam, backUrl);
 
-      if (hasCachedLog) {
-        paintFactoryDetail_(vinParam, logIdParam, backUrl);
-        ringFactoryDetailBackgroundSync_(vinParam, logIdParam);
-        return;
-      }
-
-      showLoading("読込中", "読み込み中…");
-      setTimeout(() => {
-        if (!paintFactoryDetail_(vinParam, logIdParam, backUrl)) {
-          alert("履歴データが見つかりません。");
-          location.href = backUrl;
-        }
-        hideLoading();
-      }, 300);
     });
   </script>
 </body>

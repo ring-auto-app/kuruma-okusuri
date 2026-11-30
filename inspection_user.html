@@ -11,8 +11,8 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
-  <link rel="stylesheet" href="common.css?v=20261124-v63" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
-  <script src="app.js?v=20261124-v63" integrity="sha256-645vPH4MTgjeU6LL/7P8zH4puZsFIZ7Eb6v1qkerz0U= sha256-DrLryngbE0hXO0PbjL3Wf8gZA3tWX2/w50QS/ApI68U=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <link rel="stylesheet" href="common.css?v=20261130-v638" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
+  <script src="app.js?v=20261130-v638" integrity="sha256-tbNZb/G42Uj5SgQYeacxGFiloiBtL/Dyxb4Xe3h89ac= sha256-FXB7qzJ/EsSMIuOAimyUp+Gt0LQomisQoBnqR6vOMWk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
   <script src="theme.js"></script>
   <style>
     /* 掟1適用：緑の直書きを撤廃し、ログイン状態（theme.js）で色が切り替わるように修正 */
@@ -201,20 +201,28 @@
 
 
     // 前回走行距離を取得
-    function getPrevMileage(vin) {
-      const all = safeJsonParse(localStorage.getItem('inspections_v1'), []);
+    async function getPrevMileage(vin) {
+      const all = await ringDailyRowsForView_(vin);
       const withMileage = all
-        .filter(l => l.vin === vin && l.mileage != null && !isNaN(l.mileage))
+        .filter(l => l.mileage != null && !isNaN(l.mileage))
         .sort((a, b) => new Date(b.createdAt || b.date) - new Date(a.createdAt || a.date));
       return withMileage.length > 0 ? withMileage[0].mileage : null;
     }
 
+    let mileageTimer;
     function checkMileage() {
+      clearTimeout(mileageTimer);
+      document.getElementById('mileageWarn').style.display = 'none';
+      mileageTimer = setTimeout(updateMileageWarning, 300);
+    }
+    async function updateMileageWarning() {
+      const context = ringCaptureRequestContext_();
       const vin = document.getElementById('inVin').value.trim();
       const val = parseInt(document.getElementById('inMileage').value, 10);
       const warn = document.getElementById('mileageWarn');
       if (!vin || isNaN(val)) { warn.style.display = 'none'; return; }
-      const prev = getPrevMileage(vin);
+      const prev = await getPrevMileage(vin);
+      if (!ringRequestContextIsCurrent_(context) || document.getElementById('inVin').value.trim() !== vin || parseInt(document.getElementById('inMileage').value, 10) !== val) return;
       if (prev !== null && val < prev) {
         document.getElementById('prevMileageVal').textContent = prev.toLocaleString();
         warn.style.display = 'block';
@@ -304,7 +312,18 @@
     updateUserInspectionProgress();
 
     // 保存処理
+    const inspectionFormContext = ringCaptureRequestContext_();
+    function inspectionFormIsCurrent() {
+      if (ringRequestContextIsCurrent_(inspectionFormContext)) return true;
+      document.body.replaceChildren();
+      location.reload();
+      return false;
+    }
+    window.addEventListener('storage', inspectionFormIsCurrent);
+    window.addEventListener('ring-auth-context-changed', inspectionFormIsCurrent);
+    window.addEventListener('pageshow', inspectionFormIsCurrent);
     document.getElementById('saveBtn').addEventListener('click', function () {
+      if (!inspectionFormIsCurrent()) return;
       const saveBtn = document.getElementById('saveBtn');
       if (!ringRequestContextIsCurrent_(approvedContext) || !ownsInspectionVehicle(getCurrentProfile())) {
         showVehicleCheck('対象の車両を確認できません。', true);
@@ -367,11 +386,15 @@
         const newLogId = `INS-${Date.now()}`;
         const createdAt = new Date().toISOString();
 
+        if (!inspectionFormIsCurrent()) return;
+        var ringLocalOwnerKey = (typeof ringLocalInspectionOwnerKey_ === 'function') ? ringLocalInspectionOwnerKey_() : null;
+        if (!ringLocalOwnerKey) { hideLoading(); showToast('error', 'ログイン状態を確認してください。'); return; }
         const inspRecord = {
           logId: newLogId, log_id: newLogId, vin: vin, date: date,
           title: "日常点検", memo: memo, mileage: mileage,
           type: "inspection_user", userChecks: userChecks,
-          photoUrl: "", createdAt: createdAt
+          photoUrl: "", createdAt: createdAt,
+          ringLocalOwnerKey: ringLocalOwnerKey || undefined
         };
 
         const inspections = safeJsonParse(localStorage.getItem('inspections_v1'), []);
@@ -385,7 +408,8 @@
             log_id: `LOG-${Date.now()}`, vin: vin, date: date,
             title: "【日常点検】気になる項目あり", parts: ngNames.join(' / '),
             memo: memo, mileage: mileage, type: "inspection_user",
-            shopType: "user", createdAt: createdAt
+            shopType: "user", createdAt: createdAt,
+            ringLocalOwnerKey: ringLocalOwnerKey || undefined
           });
           localStorage.setItem('nappy_logs_v1', JSON.stringify(logs));
         }
@@ -397,13 +421,14 @@
 
         const gasPayload = {
           log_id: newLogId, vin: vin, date: date, title: '日常点検',
-          memo: memo, photoUrl: '', createdAt: createdAt, mileage: mileage,
+          memo: memo, photoUrl: '', createdAt: createdAt, mileage: mileage, userChecks: userChecks,
           inputShopName: '',
           inputStaffName: inputStaffName,
           staffName: inputStaffName
         };
         const gasResult = await saveInspectionToGasWithRetry(gasPayload);
 
+        if (!inspectionFormIsCurrent()) return;
         hideLoading();
         if (gasResult.hardFail) {
           var hardMsgUser = typeof ringGasPermanentErrorMessage_ === 'function' &&
@@ -414,7 +439,7 @@
         }
         const dest = targetVin ? `user_inspection_history.html?vin=${encodeURIComponent(targetVin)}` : "user_home.html";
         const variant = gasResult.queued ? 'queued' : 'success';
-        const okMsg = hasIssue ? '記録しました（整備履歴にも追加）' : '登録しました';
+        const okMsg = '日常点検を登録しました';
         if (typeof showRingSavedSplash === 'function') {
           showRingSavedSplash({
             variant,

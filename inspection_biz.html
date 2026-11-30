@@ -11,8 +11,8 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
-  <link rel="stylesheet" href="common.css?v=20261124-v63" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
-  <script src="app.js?v=20261124-v63" integrity="sha256-645vPH4MTgjeU6LL/7P8zH4puZsFIZ7Eb6v1qkerz0U= sha256-DrLryngbE0hXO0PbjL3Wf8gZA3tWX2/w50QS/ApI68U=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <link rel="stylesheet" href="common.css?v=20261130-v638" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
+  <script src="app.js?v=20261130-v638" integrity="sha256-tbNZb/G42Uj5SgQYeacxGFiloiBtL/Dyxb4Xe3h89ac= sha256-FXB7qzJ/EsSMIuOAimyUp+Gt0LQomisQoBnqR6vOMWk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
   <script src="theme.js"></script>
   <style>
     :root {
@@ -143,21 +143,29 @@
     const profile = typeof getCurrentProfile === "function" ? getCurrentProfile() : null;
 
     // 前回走行距離を取得（同VINの inspections_v1 から mileage が入っている最新レコード）
-    function getPrevMileage(vin) {
-      const all = safeJsonParse(localStorage.getItem('inspections_v1'), []);
+    async function getPrevMileage(vin) {
+      const all = await ringDailyRowsForView_(vin);
       const withMileage = all
-        .filter(l => l.vin === vin && l.mileage != null && !isNaN(l.mileage))
+        .filter(l => l.mileage != null && !isNaN(l.mileage))
         .sort((a, b) => new Date(b.createdAt || b.date) - new Date(a.createdAt || a.date));
       return withMileage.length > 0 ? withMileage[0].mileage : null;
     }
 
     // 走行距離入力時の警告チェック
+    let mileageTimer;
     function checkMileage() {
+      clearTimeout(mileageTimer);
+      document.getElementById('mileageWarn').style.display = 'none';
+      mileageTimer = setTimeout(updateMileageWarning, 300);
+    }
+    async function updateMileageWarning() {
+      const context = ringCaptureRequestContext_();
       const vin = document.getElementById('inVin').value.trim();
       const val = parseInt(document.getElementById('inMileage').value, 10);
       const warn = document.getElementById('mileageWarn');
       if (!vin || isNaN(val)) { warn.style.display = 'none'; return; }
-      const prev = getPrevMileage(vin);
+      const prev = await getPrevMileage(vin);
+      if (!ringRequestContextIsCurrent_(context) || document.getElementById('inVin').value.trim() !== vin || parseInt(document.getElementById('inMileage').value, 10) !== val) return;
       if (prev !== null && val < prev) {
         document.getElementById('prevMileageVal').textContent = prev.toLocaleString();
         warn.style.display = 'block';
@@ -311,17 +319,19 @@
     });
     updateInspectionBizProgress();
 
-    function loadEditModeIfNeeded() {
+    async function loadEditModeIfNeeded() {
       const urlParams = new URLSearchParams(window.location.search);
       if (urlParams.get('edit') !== 'true') return;
 
       const vin = urlParams.get('vin') || document.getElementById('inVin').value.trim();
       const dateIso = urlParams.get('date') || '';
       const logId = urlParams.get('logId') || '';
-      const all = safeJsonParse(localStorage.getItem('inspections_v1'), []);
+      const editContext = ringCaptureRequestContext_();
+      const all = await ringDailyRowsForView_(vin);
+      if (!ringRequestContextIsCurrent_(editContext)) return;
 
       let rec = logId ? all.find(l => l.log_id === logId) : null;
-      if (!rec && vin && dateIso) {
+      if (!logId && !rec && vin && dateIso) {
         rec = all.find(l => l.vin === vin && String(l.date || '').substring(0, 10) === dateIso);
       }
       if (!rec) {
@@ -348,7 +358,7 @@
       if (rec.checks && typeof rec.checks === 'object') {
         Object.keys(rec.checks).forEach(function (id) {
           const val = rec.checks[id];
-          const radio = document.querySelector('input[name="' + id + '"][value="' + val + '"]');
+          const radio = Array.from(document.getElementsByName(id)).find(input => input.value === val);
           if (radio) radio.checked = true;
         });
       }
@@ -369,7 +379,19 @@
       updateInspectionBizProgress();
     });
 
+    const inspectionFormContext = ringCaptureRequestContext_();
+    function inspectionFormIsCurrent() {
+      if (ringRequestContextIsCurrent_(inspectionFormContext)) return true;
+      document.body.replaceChildren();
+      location.reload();
+      return false;
+    }
+    window.addEventListener('storage', inspectionFormIsCurrent);
+    window.addEventListener('ring-auth-context-changed', inspectionFormIsCurrent);
+    window.addEventListener('pageshow', inspectionFormIsCurrent);
     document.getElementById('saveBtn').addEventListener('click', function () {
+      if (!inspectionFormIsCurrent()) return;
+      if (new URLSearchParams(location.search).get('edit') === 'true' && !window.__ringInspectionEditMode) return;
       const saveBtn = document.getElementById('saveBtn');
       runOnce(saveBtn, async () => {
         const vin = document.getElementById('inVin').value.trim();
@@ -398,7 +420,7 @@
         }
 
         const memo = document.getElementById('inMemo').value.trim();
-        let hasIssue = false;
+        
         let checks = {};
 
         inspectionData.forEach(group => {
@@ -406,12 +428,12 @@
             const checkedOpt = document.querySelector(`input[name="${item.id}"]:checked`);
             if (checkedOpt) {
               checks[item.id] = checkedOpt.value;
-              if (checkedOpt.value !== '良' && checkedOpt.value !== '無') hasIssue = true;
+
             }
           });
         });
 
-        if (memo !== "") hasIssue = true;
+
 
         if (typeof window !== 'undefined' && window.__ringSaving) {
           if (typeof showToast === 'function') showToast('info', '保存処理中です。完了までお待ちください。');
@@ -430,7 +452,11 @@
         const mileage = mileageRaw ? parseInt(mileageRaw, 10) : null;
         const date = document.getElementById('inDate').value;
         const createdAt = isEdit ? undefined : new Date().toISOString();
+        if (!inspectionFormIsCurrent()) return;
+        const ownerKey = ringLocalInspectionOwnerKey_();
+        if (!ownerKey) { showToast('error', 'ログイン状態を確認してください。'); return; }
         const logData = {
+          ringLocalOwnerKey: ownerKey,
           log_id: generatedLogId, vin: vin, date: date,
           title: "日常点検", memo: memo, type: "inspection",
           checks: checks, mileage: mileage
@@ -439,7 +465,7 @@
 
         const inspections = safeJsonParse(localStorage.getItem('inspections_v1'), []);
         if (isEdit) {
-          const idx = inspections.findIndex(l => l.log_id === generatedLogId);
+          const idx = inspections.findIndex(l => l.log_id === generatedLogId && l.ringLocalOwnerKey === ownerKey && _normalize(l.vin) === _normalize(vin));
           if (idx >= 0) {
             logData.createdAt = inspections[idx].createdAt || new Date().toISOString();
             inspections[idx] = { ...inspections[idx], ...logData };
@@ -452,45 +478,12 @@
         }
         localStorage.setItem('inspections_v1', JSON.stringify(inspections));
 
-        /** 整備履歴への追加結果: null=対象外 / 'saved' / 'queued' / 'failed'（日常点検の保存結果とは別に判定） */
-        let maintState = null;
-        let maintError = '';
-        if (hasIssue && !isEdit) {
-          const itemMap = {};
-          inspectionData.forEach(g => g.items.forEach(i => { itemMap[i.id] = i.name; }));
-          const ngItems = Object.entries(checks)
-            .filter(([, v]) => v !== '良' && v !== '無')
-            .map(([k, v]) => `${itemMap[k] || k}：${v}`);
-          logData.parts = ngItems.length > 0 ? ngItems.join(' / ') : "日常点検（指摘事項あり）";
-          if (typeof saveLog === "function") {
-            let maintResult = null;
-            try {
-              maintResult = await saveLog(logData);
-            } catch (eMaint) {
-              maintResult = { serverSaved: false, queued: false, error: String(eMaint && eMaint.message || eMaint || '') };
-            }
-            if (maintResult && maintResult.serverSaved) maintState = 'saved';
-            else if (maintResult && maintResult.queued) maintState = 'queued';
-            else {
-              maintState = 'failed';
-              maintError = String(maintResult && maintResult.error || '');
-            }
-          } else {
-            maintState = 'failed';
-          }
-        }
-        const maintFailMsg = maintState === 'failed'
-          ? '整備履歴への追加に失敗しました' +
-            ((typeof ringGasPermanentErrorMessage_ === 'function' && ringGasPermanentErrorMessage_(maintError))
-              ? '（' + ringGasPermanentErrorMessage_(maintError) + '）' : '') +
-            '。内容は端末に残っています。必要に応じて整備記録から登録してください。'
-          : '';
-
+        if (!inspectionFormIsCurrent()) return;
         var staffDisp = profile ? (profile.displayName || profile.realName || profile.staffName || '').trim() : '';
         if (!staffDisp && profile && profile.representativeName) staffDisp = String(profile.representativeName).trim();
         const gasPayload = {
           log_id: generatedLogId, vin: vin, date: date, title: '日常点検',
-          memo: memo, photoUrl: '', createdAt: logData.createdAt || new Date().toISOString(), mileage: mileage,
+          memo: memo, checks: checks, photoUrl: '', createdAt: logData.createdAt || new Date().toISOString(), mileage: mileage,
           shopName: profile ? (profile.shopName || '') : '',
           inputShopName: profile ? (profile.shopName || '') : '',
           inputStaffName: staffDisp,
@@ -500,41 +493,26 @@
           ? await updateDailyInspectionToGasWithRetry(gasPayload)
           : await saveInspectionToGasWithRetry(gasPayload);
 
+        if (!inspectionFormIsCurrent()) return;
         hideLoading();
         var hardMsgBiz = gasResult.hardFail && typeof ringGasPermanentErrorMessage_ === 'function' &&
           !/VEHICLE_NOT_REGISTERED/.test(String(gasResult.error || ''))
           ? ringGasPermanentErrorMessage_(gasResult.error) : null;
-        const maintNote = maintState === 'saved' ? '\n整備履歴には追加しました。'
-          : (maintState === 'queued' ? '\n整備履歴は未送信です。接続後に送信します。'
-            : (maintState === 'failed' ? '\n' + maintFailMsg : ''));
         if (gasResult.hardFail && hardMsgBiz) {
-          showToast('error', hardMsgBiz + maintNote);
+          showToast('error', hardMsgBiz);
           return;
         }
         if (gasResult.hardFail) {
           showToast('error', (isEdit
             ? '点検記録の更新に失敗しました。'
-            : 'この車両はサーバーに登録されていないため、点検を保存できませんでした。車両一覧を確認してください。') + maintNote);
+            : 'この車両はサーバーに登録されていないため、点検を保存できませんでした。車両一覧を確認してください。'));
           return;
         }
         const dest = isEdit
           ? ('daily_history.html?vin=' + encodeURIComponent(vin))
           : (typeof ringManagedVehicleListUrl_ === 'function' ? ringManagedVehicleListUrl_(vin) : 'vehicles.html');
-        if (maintState === 'failed') {
-          showToast('warning', (gasResult.queued
-            ? '未送信です。接続後に送信します。'
-            : '保存しました。') + maintFailMsg, 4000);
-          setTimeout(() => location.replace(dest), 4000);
-          return;
-        }
         const variant = gasResult.queued ? 'queued' : 'success';
-        const okMsg = isEdit
-          ? '変更しました'
-          : (maintState === 'saved'
-            ? '保存しました（整備履歴にも追加しました）'
-            : (maintState === 'queued'
-              ? '保存しました（整備履歴は接続後に送信します）'
-              : '登録しました'));
+        const okMsg = isEdit ? '変更しました' : '日常点検を登録しました';
         if (typeof showRingSavedSplash === 'function') {
           showRingSavedSplash({
             variant,

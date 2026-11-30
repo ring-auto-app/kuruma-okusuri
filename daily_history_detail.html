@@ -12,8 +12,8 @@
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
   
-  <link rel="stylesheet" href="common.css?v=20261124-v63" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
-  <script src="app.js?v=20261124-v63" integrity="sha256-645vPH4MTgjeU6LL/7P8zH4puZsFIZ7Eb6v1qkerz0U= sha256-DrLryngbE0hXO0PbjL3Wf8gZA3tWX2/w50QS/ApI68U=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <link rel="stylesheet" href="common.css?v=20261130-v638" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
+  <script src="app.js?v=20261130-v638" integrity="sha256-tbNZb/G42Uj5SgQYeacxGFiloiBtL/Dyxb4Xe3h89ac= sha256-FXB7qzJ/EsSMIuOAimyUp+Gt0LQomisQoBnqR6vOMWk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
   <script src="theme.js"></script>
   
   <style>
@@ -191,6 +191,7 @@
       ]}
     ];
 
+    ringGuardInspectionPage_();
     window.addEventListener('DOMContentLoaded', () => {
       // ログイン権限に応じたテーマカラー設定
       if (profile) {
@@ -221,15 +222,10 @@
       showLoading("読込中", "読み込み中…");
 
       try {
-        const rawData = localStorage.getItem('inspections_v1') || '[]';
-        const allLogs = safeJsonParse(rawData, []);
-
-        let targetLog = allLogs.find(log => String(log.log_id) === String(logId) || String(log.logId) === String(logId));
-
-        if (!targetLog && typeof fetchDailyHistoryFromGas === 'function') {
-          const serverList = await fetchDailyHistoryFromGas(vin);
-          targetLog = serverList.find(log => String(log.log_id) === String(logId));
-        }
+        const context = ringCaptureRequestContext_();
+        const rows = await ringDailyRowsForView_(vin);
+        if (!ringRequestContextIsCurrent_(context)) return;
+        const targetLog = rows.find(row => String(row.log_id || row.logId) === String(logId));
 
         const grpReporter = document.getElementById('grpReporter');
         if (targetLog) {
@@ -249,7 +245,7 @@
 
           document.getElementById('valMemo').textContent = targetLog.memo || "（メモなし）";
 
-          document.getElementById('valSystem').innerHTML = `ログID: ${targetLog.log_id || logId}<br>VIN: ${vin}`;
+          document.getElementById('valSystem').textContent = `ログID: ${targetLog.log_id || logId} ／ VIN: ${vin}`;
 
           const formContainer = document.getElementById('inspectionForm');
           let htmlStr = "";
@@ -281,12 +277,12 @@
                 targetLog.memo.includes(`・${item.name}`));
               const markHtml = isNG
                 ? `<span class="user-check-mark-ng">×</span>`
-                : `<span class="user-check-mark-ok">○</span>`;
+                : `<span class="user-check-mark-ok">${val === "OK" ? "○" : "未確認"}</span>`;
               htmlStr += `<div class="user-check-row">
                 <div class="user-check-name">${item.name}</div>${markHtml}
               </div>`;
               if (isNG && itemDetailMap[item.id]) {
-                htmlStr += `<div class="user-check-detail">　└ ${itemDetailMap[item.id]}</div>`;
+                htmlStr += `<div class="user-check-detail">　└ ${escapeHtml(itemDetailMap[item.id])}</div>`;
               }
             });
           } else {
@@ -308,11 +304,18 @@
             });
           }
           formContainer.innerHTML = htmlStr;
+          if (targetLog.hasPhoto) {
+            const result = await sendToGAS_Safe('get_daily_inspection_photo', {vin,log_id:logId}).catch(() => null);
+            if (!ringRequestContextIsCurrent_(context) || !formContainer.isConnected) return;
+            if (result && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(result.photoUrl)) {
+              const img = document.createElement('img'); img.alt = '点検写真'; img.style.maxWidth = '100%'; img.src = result.photoUrl; formContainer.appendChild(img);
+            } else { const note = document.createElement('p'); note.textContent = '点検写真を表示できません。'; formContainer.appendChild(note); }
+          }
 
         } else {
           document.getElementById('valTitle').textContent = "データが見つかりません";
           document.getElementById('valMemo').textContent = "該当のログは保存されていません。";
-          document.getElementById('valSystem').innerHTML = `ログID: ${logId}<br>VIN: ${vin}`;
+          document.getElementById('valSystem').textContent = `ログID: ${logId} ／ VIN: ${vin}`;
           document.getElementById('grpReporter').style.display = 'none';
         }
       } finally {

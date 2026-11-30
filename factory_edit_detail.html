@@ -12,8 +12,8 @@
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
   
-  <link rel="stylesheet" href="common.css?v=20261124-v63" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
-  <script src="app.js?v=20261124-v63" integrity="sha256-645vPH4MTgjeU6LL/7P8zH4puZsFIZ7Eb6v1qkerz0U= sha256-DrLryngbE0hXO0PbjL3Wf8gZA3tWX2/w50QS/ApI68U=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <link rel="stylesheet" href="common.css?v=20261130-v638" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
+  <script src="app.js?v=20261130-v638" integrity="sha256-tbNZb/G42Uj5SgQYeacxGFiloiBtL/Dyxb4Xe3h89ac= sha256-FXB7qzJ/EsSMIuOAimyUp+Gt0LQomisQoBnqR6vOMWk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
   <script src="theme.js"></script>
   <script src="car-add-date.js"></script>
   
@@ -131,14 +131,15 @@
   </div>
 
   <div class="save-area">
-    <button class="save-btn" id="saveLogBtn">修正内容を上書き保存する</button>
+    <div id="editStatus" role="status" aria-live="polite"></div>
+    <button class="save-btn" id="saveLogBtn" disabled>修正内容を上書き保存する</button>
   </div>
 
   <script>
     const params = new URLSearchParams(location.search);
     const vin = params.get("vin");
     const logId = params.get("log_id");
-    let originalCreatedAt = null;
+    const field = id => document.getElementById(id);
 
     function ringEditGetShakenValue_() {
       if (typeof ringCarAddSyncAllDateHidden === 'function') ringCarAddSyncAllDateHidden();
@@ -147,20 +148,80 @@
     }
 
     window.addEventListener('DOMContentLoaded', () => {
-      loadAndRenderEditDetail(false);
+      loadAndRenderEditDetail();
     });
 
     function ringEditDetailFindCachedLog_() {
-      const logs = ringReadableHistoryRows_();
-      return logs.find(l => l.log_id === logId && _normalize(l.vin) === _normalize(vin));
+      return typeof ringDetailFindAuthorizedLog_ === 'function'
+        ? ringDetailFindAuthorizedLog_(vin, logId)
+        : null;
+    }
+
+    let editContext = null;
+    // Only edited fields and a user-selected photo may survive a permission check.
+    // This page's memory is also the lifetime limit for the draft.
+    const editableFields = ['inVin', 'inMileage', 'inTitle', 'inParts', 'inMemo',
+                            'expiryYear', 'expiryMonth', 'expiryDay'];
+    let initialValues = null;
+    let pendingDraft = null;
+    let selectedPhoto = null;
+
+    function matchesEditTarget(context) {
+      const current = new URLSearchParams(location.search);
+      return context && ringRequestContextIsCurrent_(context) &&
+        _normalize(current.get('vin')) === _normalize(vin) && current.get('log_id') === logId;
+    }
+
+    function rememberDraft() {
+      if (!matchesEditTarget(editContext) || !initialValues) return;
+      const values = {};
+      for (const id of editableFields) {
+        if (field(id).value !== initialValues[id]) values[id] = field(id).value;
+      }
+      pendingDraft = Object.keys(values).length || selectedPhoto
+        ? {context: editContext, vin: _normalize(vin), logId, values,
+           file: selectedPhoto, photoData: field('inPartsPhotoBase64').value}
+        : null;
+    }
+    const editControls = '.container input, .container textarea, .container select, #saveLogBtn, .photo-btn';
+    function ringEditDetailBlockSave_(message, preserveDraft) {
+      if (preserveDraft) rememberDraft();
+      if (!preserveDraft || (pendingDraft && !matchesEditTarget(pendingDraft.context))) pendingDraft = null;
+      editContext = null;
+      initialValues = null;
+      selectedPhoto = null;
+      field('inTitle').replaceChildren();
+      ringDetailClearView_({root: document.querySelector('.container')});
+      document.querySelectorAll(editControls).forEach(function (el) {
+        if (el.matches('input, textarea, select')) el.value = '';
+      });
+      document.getElementById('dispDate').textContent = '---';
+      document.getElementById('expirySeirekiPreview').textContent = '';
+      document.getElementById('shakenExpiryBlock').style.display = 'none';
+      document.querySelectorAll(editControls).forEach(function (el) {
+        el.setAttribute('disabled', 'disabled');
+        if (el.classList && el.classList.contains('photo-btn')) el.style.display = 'none';
+      });
+      var preview = document.getElementById('partsPhotoPreview');
+      if (preview) {
+        preview.removeAttribute('src');
+        preview.style.display = 'none';
+      }
+      document.getElementById('editStatus').textContent = message || '';
     }
 
     function ringEditDetailApplyLog_(targetLog) {
       if (targetLog.historyContentEditable !== true) {
-        location.replace('factory_edit_list.html');
+        ringEditDetailBlockSave_('この記録は編集できません。');
         return;
       }
-      originalCreatedAt = targetLog.createdAt || targetLog.created_at || targetLog.date;
+      if (typeof ringDetailBeginAuthorizedView_ === 'function') {
+        ringDetailBeginAuthorizedView_(vin, logId, { mode: 'factory_edit' });
+      }
+      editContext = ringCaptureRequestContext_();
+      document.getElementById('editStatus').textContent = '';
+      const draft = pendingDraft;
+      pendingDraft = null;
       document.getElementById("inVin").value = targetLog.vin;
       const dateVal = targetLog.date || "";
       document.getElementById("inDate").value = dateVal;
@@ -184,99 +245,105 @@
         }
       }
 
-      if ((targetLog.partsPhoto || targetLog.hasPhoto) && !document.getElementById('inPartsPhotoBase64').value) {
+      ringDetailInvalidatePhotos_(document.getElementById('partsPhotoPreview').parentElement);
+      initialValues = Object.fromEntries(editableFields.map(id => [id, field(id).value]));
+      if (draft && matchesEditTarget(draft.context) && draft.vin === _normalize(targetLog.vin) &&
+          draft.logId === String(targetLog.log_id)) {
+        for (const [id, value] of Object.entries(draft.values)) {
+          if (id === 'inTitle') ringSetWorkTitleSelectValue(field(id), value);
+          else field(id).value = value;
+        }
+        field('shakenExpiryBlock').style.display = field('inTitle').value === '車検' ? '' : 'none';
+        ringEditGetShakenValue_();
+        selectedPhoto = draft.file;
+        if (draft.photoData) showEditedPhoto(draft.photoData);
+        else if (selectedPhoto) prepareEditedPhoto(selectedPhoto);
+      }
+      if (!selectedPhoto && (targetLog.partsPhoto || targetLog.photoUrl || targetLog.hasPhoto)) {
         ringShowMaintenancePhoto_(targetLog, document.getElementById('partsPhotoPreview'));
       }
+      document.querySelectorAll(editControls).forEach(function (el) {
+        el.removeAttribute('disabled');
+        if (el.classList && el.classList.contains('photo-btn')) el.style.display = '';
+      });
     }
 
-    function ringEditDetailBackgroundSync_() {
-      if (!vin || typeof syncMaintenanceHistoryForVin !== 'function') return;
-      var prevSig = typeof ringMaintenanceLogsSignature_ === 'function'
-        ? ringMaintenanceLogsSignature_([ringEditDetailFindCachedLog_()].filter(Boolean))
-        : '';
-      syncMaintenanceHistoryForVin(vin).then(function (syncResult) {
-        if (!syncResult || syncResult.ok !== true) return;
-        var updated = ringEditDetailFindCachedLog_();
-        if (!updated) return;
-        var newSig = typeof ringMaintenanceLogsSignature_ === 'function'
-          ? ringMaintenanceLogsSignature_([updated])
-          : '';
-        if (newSig !== prevSig) {
-          ringEditDetailApplyLog_(updated);
-        }
-      }).catch(function () { /* ignore */ });
+    window.ringDetailBlockPage_ = ringEditDetailBlockSave_;
+    window.ringDetailPageReloadAfterBfCache_ = function () { return loadAndRenderEditDetail(); };
+    function editAllowed(row) {
+      return row && row.historyContentEditable === true && ringIsLogEditableWithin7Days_(row);
     }
-
-    async function loadAndRenderEditDetail(isManualRefresh) {
-      if (!vin || !logId) {
-        alert("データが見つかりません。");
-        location.replace("factory_edit_list.html");
-        return;
+    async function loadAndRenderEditDetail() {
+      const generation = ++ringDetailLoadGeneration_;
+      const context = ringCaptureRequestContext_();
+      ringEditDetailBlockSave_('編集権限を確認しています…', true);
+      if (!context.token || !vin || !logId || !matchesEditTarget(context)) {
+        ringEditDetailBlockSave_('ログイン状態と対象の履歴を確認してください。');
+        return null;
       }
-
-      var cachedLog = ringEditDetailFindCachedLog_();
-
-      if (cachedLog && !isManualRefresh) {
-        const createdMs = typeof ringLogCreatedAtMs_ === 'function' ? ringLogCreatedAtMs_(cachedLog) : new Date(cachedLog.createdAt || cachedLog.date).getTime();
-        if (!createdMs || (Date.now() - createdMs) >= 7 * 24 * 60 * 60 * 1000) {
-          alert("【エラー】この記録は登録から7日以上経過しているため、ロック（確定）されています。");
-          location.replace("factory_edit_list.html");
-          return;
-        }
-        ringEditDetailApplyLog_(cachedLog);
-        ringEditDetailBackgroundSync_();
-        return;
+      let result;
+      try { result = await syncMaintenanceHistoryForVin(vin); }
+      catch (_) { result = {ok:false, error:'NETWORK'}; }
+      if (generation !== ringDetailLoadGeneration_) return null;
+      if (!matchesEditTarget(context)) { ringEditDetailBlockSave_(); return null; }
+      const row = result.ok && ringEditDetailFindCachedLog_();
+      if (!editAllowed(row)) {
+        ringEditDetailBlockSave_(result.ok ? 'この記録は編集できません。' : ringDetailUserMessageSyncFailed_(result));
+        return null;
       }
-
-      if (typeof showLoading === 'function') showLoading("読込中", "読み込み中…");
-      try {
-        if (typeof syncMaintenanceHistoryForVin === 'function') {
-          try { await syncMaintenanceHistoryForVin(vin); } catch (eSync) { /* キャッシュ */ }
-        }
-
-        const targetLog = ringEditDetailFindCachedLog_();
-
-        if (!targetLog) {
-          alert("該当する履歴がありません。");
-          location.replace("factory_edit_list.html");
-          return;
-        }
-
-        const createdMs = typeof ringLogCreatedAtMs_ === 'function' ? ringLogCreatedAtMs_(targetLog) : new Date(targetLog.createdAt || targetLog.date).getTime();
-        if (!createdMs || (Date.now() - createdMs) >= 7 * 24 * 60 * 60 * 1000) {
-          alert("【エラー】この記録は登録から7日以上経過しているため、ロック（確定）されています。");
-          location.replace("factory_edit_list.html");
-          return;
-        }
-
-        ringEditDetailApplyLog_(targetLog);
-      } finally {
-        if (typeof hideLoading === 'function') hideLoading();
-      }
+      ringEditDetailApplyLog_(row);
+      return row;
     }
+    function ringEditDetailBackgroundSync_() { return loadAndRenderEditDetail(); }
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && !window.__ringSaving && document.readyState === 'complete') loadAndRenderEditDetail();
+    });
 
-    document.getElementById('partsPhotoInput').addEventListener('change', (e) => {
-      const file = e.target.files[0];
-      if(!file) return;
+    function showEditedPhoto(data) {
+      const preview = field('partsPhotoPreview');
+      preview.ringPhotoRequest = null;
+      preview.src = data;
+      preview.style.display = 'block';
+      field('inPartsPhotoBase64').value = data;
+    }
+    field('partsPhotoInput').addEventListener('change', event => {
+      const file = event.target.files[0];
+      if (!file || !matchesEditTarget(editContext)) return;
+      selectedPhoto = file;
+      field('inPartsPhotoBase64').value = '';
+      prepareEditedPhoto(file);
+    });
+    function prepareEditedPhoto(file) {
+      const owner = editContext;
+      const epoch = ringDetailSecurityEpoch_;
+      const photoCurrent = () => owner === editContext && matchesEditTarget(owner) &&
+        selectedPhoto === file && epoch === ringDetailSecurityEpoch_;
+      function photoFailed() {
+        if (!photoCurrent()) return;
+        selectedPhoto = null;
+        field('partsPhotoInput').value = '';
+        showToast('error', '写真を読み込めませんでした。もう一度選んでください。');
+      }
       const reader = new FileReader();
+      reader.onerror = photoFailed;
       reader.onload = function(event) {
+        if (!photoCurrent()) return;
         const img = new Image();
+        img.onerror = photoFailed;
         img.onload = function() {
+          if (!photoCurrent()) return;
           const canvas = document.createElement('canvas');
           let width = img.width; let height = img.height;
           if (width > 800) { height *= 800 / width; width = 800; }
           canvas.width = width; canvas.height = height;
           canvas.getContext('2d').drawImage(img, 0, 0, width, height);
           const base64 = canvas.toDataURL('image/jpeg', 0.6);
-          document.getElementById('partsPhotoPreview').ringPhotoRequest = null;
-          document.getElementById('partsPhotoPreview').src = base64;
-          document.getElementById('partsPhotoPreview').style.display = 'block';
-          document.getElementById('inPartsPhotoBase64').value = base64;
-        }
+          showEditedPhoto(base64);
+        };
         img.src = event.target.result;
-      }
+      };
       reader.readAsDataURL(file);
-    });
+    }
 
     document.getElementById("saveLogBtn").addEventListener("click", async () => {
       if (typeof window !== 'undefined' && window.__ringSaving) {
@@ -287,18 +354,28 @@
         return;
       }
 
+      const submitContext = editContext;
+      if (!matchesEditTarget(submitContext) || field('saveLogBtn').disabled) return;
+      if (selectedPhoto && !field('inPartsPhotoBase64').value) {
+        showToast('info', '写真の読み込み完了をお待ちください。');
+        return;
+      }
       showLoading("保存中", "保存中…");
 
       if (typeof window !== 'undefined') window.__ringSaving = true;
       try {
+        const allowed = await loadAndRenderEditDetail();
+        const viewEpoch = ringDetailSecurityEpoch_;
+        const stillEditing = () => matchesEditTarget(submitContext) && matchesEditTarget(editContext) &&
+          viewEpoch === ringDetailSecurityEpoch_ && !field('saveLogBtn').disabled;
+        if (!allowed || !stillEditing()) return;
         const vinNew = document.getElementById('inVin').value.trim().toUpperCase();
         const partsVal = document.getElementById('inParts').value;
         const memoVal = document.getElementById('inMemo').value;
-        const logs = ringReadableHistoryRows_();
-        const logIndex = logs.findIndex(l => l.log_id === logId);
+        const item = allowed.partsItems && allowed.partsItems[0];
         var qty = '';
-        if (logIndex >= 0 && Array.isArray(logs[logIndex].partsItems) && logs[logIndex].partsItems[0]) {
-          qty = logs[logIndex].partsItems[0].q || logs[logIndex].partsItems[0].quantity || '';
+        if (item) {
+          qty = item.q || item.quantity || '';
         }
 
         const updatePayload = {
@@ -323,45 +400,57 @@
           partsPhoto: document.getElementById('inPartsPhotoBase64').value || ''
         };
 
+        let updateSaved = false;
         try {
           if (typeof updateMaintenanceLogOnServer === 'function') {
             await updateMaintenanceLogOnServer(updatePayload);
           } else if (typeof sendToGAS_Safe === 'function') {
             await sendToGAS_Safe('update_log', updatePayload);
           }
+          updateSaved = true;
+          if (!stillEditing()) return;
           if (typeof sendToGAS_Safe === 'function') {
             await sendToGAS_Safe('correct_log', correctionPayload);
           }
+          if (!stillEditing()) return;
           if (typeof syncMaintenanceHistoryForVin === 'function') {
             await syncMaintenanceHistoryForVin(vinNew);
           }
+          if (!stillEditing()) return;
           var profile = typeof getCurrentProfile === 'function' ? getCurrentProfile() : null;
           if (profile && profile.shopId && typeof syncShopMaintenanceLogsForEdit === 'function') {
             await syncShopMaintenanceLogsForEdit(profile.shopId);
           }
+          if (!stillEditing()) return;
           const destVin = encodeURIComponent(vinNew);
           if (typeof showRingSavedSplash === 'function') {
             showRingSavedSplash({
               variant: 'success',
-              onDone: () => location.replace(`factory_detail.html?vin=${destVin}&log_id=${logId}`),
+              onDone: () => stillEditing() && location.replace(`factory_detail.html?vin=${destVin}&log_id=${logId}`),
             });
           } else {
             showToast('success', '変更しました');
-            setTimeout(() => location.replace(`factory_detail.html?vin=${destVin}&log_id=${logId}`), 1200);
+            setTimeout(() => stillEditing() && location.replace(`factory_detail.html?vin=${destVin}&log_id=${logId}`), 1200);
           }
         } catch (gasErr) {
+          if (!stillEditing()) return;
+          if (gasErr.gasResponse || /AUTH|PERMISSION|FORBIDDEN|STALE|DENIED/i.test(String(gasErr))) {
+            await ringEditDetailBackgroundSync_();
+            showToast('error', '変更を保存できませんでした。');
+            return;
+          }
           if (typeof enqueueRetry === 'function') {
-            enqueueRetry('update_log', updatePayload);
+            if (!updateSaved) enqueueRetry('update_log', updatePayload);
             enqueueRetry('correct_log', correctionPayload);
           }
           if (typeof showRingSavedSplash === 'function') {
             showRingSavedSplash({
               variant: 'queued',
-              onDone: () => location.replace(`factory_detail.html?vin=${encodeURIComponent(vinNew)}&log_id=${logId}`),
+              onDone: () => stillEditing() && location.replace(`factory_detail.html?vin=${encodeURIComponent(vinNew)}&log_id=${logId}`),
             });
           } else if (typeof showToast === 'function') {
             showToast('info', '未送信です。接続後に送信します。');
-            setTimeout(() => location.replace(`factory_detail.html?vin=${encodeURIComponent(vinNew)}&log_id=${logId}`), 1200);
+            setTimeout(() => stillEditing() && location.replace(`factory_detail.html?vin=${encodeURIComponent(vinNew)}&log_id=${logId}`), 1200);
           }
         }
       } catch (err) {

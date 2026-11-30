@@ -1766,3 +1766,6 @@ button.ring-fleet-avail-card { display:block; width:100%; min-width:0; box-sizin
 .ring-fleet-card-action { display:block; margin-top:8px; color:#1d4ed8; font-size:13px; font-weight:800; }
 .ring-fleet-wizard-restart { max-width:100%; min-height:44px; margin:0 0 12px; padding:8px 12px; border:1px solid #cbd5e1; border-radius:8px; background:#f8fafc; color:#334155; font-weight:700; white-space:normal; }
 .ring-fleet-wizard-inner { box-sizing:border-box; }
+
+.ring-fleet-veh-card .car-model { min-width: 0; overflow-wrap: anywhere; }
+.ring-fleet-veh-card .ring-fleet-info-link { margin-inline-start: auto; flex: none; align-self: flex-start; padding: 4px 8px; min-height: 32px; }

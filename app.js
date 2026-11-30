@@ -1736,9 +1736,23 @@ function ringStartIndexDemo(role) {
 /**
  * 車両データ管理
  */
-function loadVehicles() {
+function ringStoredVehicles_() {
     const v = safeJsonParse(localStorage.getItem(DB_VEHICLES), []);
     return Array.isArray(v) ? v : [];
+}
+
+// Old clients saved personal registrations before the server answered.
+// Keep those rows for reconciliation. Only acknowledged registrations are usable.
+function ringVehicleRegistrationVisible_(car) {
+    if (!car) return false;
+    if (car.shopId || (car.__demoTag && car.__demoTag === DEMO_DATA_TAG && ringIsDemoGasOffline_())) return true;
+    if (car.registrationUnconfirmed === true) return false;
+    return car.registrationConfirmed === true || ringGetVehicleSyncedRev_(car) > 0 ||
+        ringParseServerRev_(car.serverRev) > 0 || !!car.serverBase;
+}
+
+function loadVehicles() {
+    return ringStoredVehicles_().filter(ringVehicleRegistrationVisible_);
 }
 
 /**
@@ -1763,7 +1777,7 @@ function isVinRegisteredForInspection(vin, profile) {
         if (_normalize(veh.vin || "") !== norm) return false;
         const st = String(profile.shopType || "");
         if (st === "user") {
-            return String(veh.userId || "") === String(profile.userId || "");
+            return !!profile.userId && ringIsMyVehicleRecord_(veh, profile);
         }
         return String(veh.shopId || "") === String(profile.shopId || "");
     });
@@ -1772,15 +1786,42 @@ function isVinRegisteredForInspection(vin, profile) {
 /**
  * C-04: GAS から日常点検履歴を取得（認証失敗時は空配列）
  */
-async function fetchDailyHistoryFromGas(vin) {
-    if (!vin) return [];
-    try {
-        const json = await sendToGAS_Safe("get_daily_history", { vin: String(vin).trim() });
-        return Array.isArray(json.history) ? json.history : [];
-    } catch (e) {
-        return [];
+async function ringDailyRowsForView_(vin) {
+    const ctx = ringCaptureRequestContext_();
+    const owner = ringLocalInspectionOwnerKey_();
+    if (!vin || !owner) return [];
+    const p = getCurrentProfile();
+    let response;
+    try { response = await sendToGAS_Safe('get_daily_history', {vin}); }
+    catch (err) {
+        if (err.gasResponse || err.ringAuthHandled || /AUTH_|DENIED|STALE_SESSION/.test(String(err.message))) return [];
+        response = null;
     }
+    if (!ringRequestContextIsCurrent_(ctx) || owner !== ringLocalInspectionOwnerKey_()) return [];
+    if (!response) return p.shopId ? [] : ringLocalInspectionsForVin_(vin);
+    if (response.dailyAclVersion !== 1 || response.dailyAuthorized !== true || !Array.isArray(response.history)) return [];
+    const server = response.history.filter(row => row && _normalize(row.vin) === _normalize(vin) &&
+        (p.shopId ? row.shopId && String(row.shopId) === String(p.shopId) :
+         !row.shopId && row.userId && String(row.userId) === String(p.userId)));
+    return mergeInspectionHistoryLocalAndServer(ringLocalInspectionsForVin_(vin, true), server);
 }
+
+function ringApplyDailyMileageHint_(field, vin, lookup) {
+    const ctx = ringCaptureRequestContext_();
+    lookup(vin).then(value => {
+        if (value == null || field.value || !field.isConnected || !ringRequestContextIsCurrent_(ctx) ||
+            _normalize(document.getElementById('inVin').value) !== _normalize(vin)) return;
+        field.value = value;
+        function clearIfStale(event) {
+            if (event.type !== 'pagehide' && ringRequestContextIsCurrent_(ctx)) return;
+            if (field.value === String(value)) field.value = '';
+            for (const name of ['storage','pagehide','ring-auth-context-changed']) window.removeEventListener(name, clearIfStale);
+        }
+        for (const name of ['storage','pagehide','ring-auth-context-changed']) window.addEventListener(name, clearIfStale);
+    });
+}
+
+function fetchDailyHistoryFromGas(vin) { return ringDailyRowsForView_(vin); }
 
 /**
  * 整備ログの登録日時 ms（createdAt / created_at 優先、作業日は使わない）
@@ -2445,24 +2486,222 @@ var ringHistoryReads_ = new Map();
 var ringHistorySyncInflight_ = new Map();
 var ringHistoryContext_ = null;
 
-// Remove displayed history immediately on context change, including another tab's login.
+function ringLocalInspectionOwnerKey_() {
+    var mode = ringGetActiveMode();
+    var slot = ringReadAuthSlot(mode);
+    var profile = getCurrentProfile();
+    if (!profile || !profile.userId || !slot || !slot.token || !slot.profile ||
+        String(slot.profile.userId) !== String(profile.userId) ||
+        String(slot.profile.shopId || '') !== String(profile.shopId || '') ||
+        !ringProfileMatchesExpectedMode_(profile, mode)) return null;
+    if (mode === 'user') return 'user:' + profile.userId;
+    return profile.shopId ? JSON.stringify([mode, profile.shopId, profile.userId]) : null;
+}
+
+function ringGuardInspectionPage_() {
+    var context = ringCaptureRequestContext_();
+    function closeView() {
+        document.body.replaceChildren();
+    }
+    function check() {
+        if (!ringRequestContextIsCurrent_(context)) { closeView(); location.reload(); }
+    }
+    window.addEventListener('storage', check);
+    window.addEventListener('ring-auth-context-changed', check);
+    window.addEventListener('pagehide', closeView);
+    window.addEventListener('pageshow', function (event) { if (event.persisted) location.reload(); });
+}
+
+function ringLocalInspectionsForVin_(vin, shopAuthorized) {
+    if (getCurrentProfile()?.shopId && !shopAuthorized) return [];
+    var owner = ringLocalInspectionOwnerKey_();
+    var key = _normalize(vin);
+    if (!owner || !key || (!shopAuthorized && !isVinRegisteredForInspection(vin, getCurrentProfile()))) return [];
+    return safeJsonParse(localStorage.getItem(DB_INSPECTIONS), []).filter(function (row) {
+        return row && row.ringLocalOwnerKey === owner && _normalize(row.vin) === key;
+    });
+}
+
+function ringIsLocalDeviceInspectionRow_(row) {
+    if (!row) return false;
+    var t = String(row.type || '').toLowerCase();
+    return t === 'inspection' || t === 'inspection_user';
+}
+
+function ringLocalInspectionRowVisible_(row) {
+    if (!ringIsLocalDeviceInspectionRow_(row)) return true;
+    if (getCurrentProfile()?.shopId) return false; // Shop inspections are displayed by the authorized daily view.
+    var ownerKey = ringLocalInspectionOwnerKey_();
+    if (!ownerKey) return false;
+    var rowKey = row.ringLocalOwnerKey;
+    if (!rowKey) return false;
+    return String(rowKey) === String(ownerKey) && isVinRegisteredForInspection(row.vin, getCurrentProfile());
+}
+
+var ringDetailLoadGeneration_ = 0;
+
+function ringHistoryPageEmergencyClear_(preserveBfDraft) {
+    ringDetailLoadGeneration_++;
+    ringHistoryView_.clear();
+    ringHistoryReads_.clear();
+    ringHistorySyncInflight_.clear();
+    ringHistoryContext_ = null;
+    if (typeof window.ringDetailBlockPage_ === 'function') {
+        window.ringDetailBlockPage_('表示を更新しています…', preserveBfDraft === true);
+    }
+}
+
 if (typeof window !== 'undefined' && window.addEventListener) {
-    function checkHistoryPageContext() {
-        if (ringHistoryContext_ && !ringRequestContextIsCurrent_(ringHistoryContext_)) {
-            ringHistoryContext_ = null;
-            ringHistoryView_.clear();
-            window.location.reload();
+    function changeHistoryPrincipal() {
+        var hadHistory = !!ringHistoryContext_;
+        ringHistoryPageEmergencyClear_();
+        if (typeof window.ringDetailPageReloadAfterBfCache_ === 'function') {
+            window.ringDetailPageReloadAfterBfCache_();
+        } else if (hadHistory) {
+            location.reload();
         }
     }
-    window.addEventListener('storage', checkHistoryPageContext);
-    window.addEventListener('ring-auth-context-changed', checkHistoryPageContext);
-    window.addEventListener('pageshow', function(event) { if (event.persisted && ringHistoryContext_) window.location.reload(); });
+    window.addEventListener('storage', function () {
+        var ctx = ringHistoryContext_ || (ringDetailActiveTarget_ && ringDetailActiveTarget_.context);
+        if (ctx && !ringRequestContextIsCurrent_(ctx)) changeHistoryPrincipal();
+    });
+    window.addEventListener('ring-auth-context-changed', changeHistoryPrincipal);
+    var reloadHistoryOnRestore = false;
+    window.addEventListener('pagehide', function (event) {
+        reloadHistoryOnRestore = !!ringHistoryContext_;
+        ringHistoryPageEmergencyClear_(event.persisted);
+    });
+    window.addEventListener('pageshow', function (event) {
+        if (event.persisted) {
+            if (typeof window.ringDetailPageReloadAfterBfCache_ === 'function') {
+                window.ringDetailPageReloadAfterBfCache_();
+            } else if (reloadHistoryOnRestore) {
+                location.reload();
+            }
+        }
+    });
+}
+
+var ringDetailActiveTarget_ = null;
+var ringDetailSecurityEpoch_ = 0;
+
+function ringDetailFindAuthorizedLog_(vin, logId) {
+    if (!vin || logId == null || logId === '') return null;
+    var logs = ringReadableHistoryRows_();
+  return logs.find(function (l) {
+        return _normalize(l.vin) === _normalize(vin) && String(l.log_id) === String(logId);
+    }) || null;
+}
+
+function ringDetailUserMessageRevoked_() {
+    return 'この履歴は表示できません。記録が削除されたか、閲覧権限がない可能性があります。';
+}
+
+function ringDetailUserMessageSyncFailed_(syncResult) {
+    var msg = ringMaintenanceSyncUserMessage_(syncResult || {});
+    return msg || '通信できませんでした。ネットワークを確認してから再読み込みしてください。';
+}
+
+function ringDetailTargetMatches_(vin, logId) {
+    var target = ringDetailActiveTarget_;
+    if (!target || vin == null || logId == null) return false;
+    if (!ringRequestContextIsCurrent_(target.context)) return false;
+    return target.vin === _normalize(vin) && target.logId === String(logId);
+}
+
+function ringDetailBeginAuthorizedView_(vin, logId, options) {
+    options = options || {};
+    ringDetailSecurityEpoch_++;
+    ringDetailActiveTarget_ = {
+        vin: _normalize(vin),
+        logId: String(logId),
+        epoch: ringDetailSecurityEpoch_,
+        context: ringCaptureRequestContext_(),
+        mode: options.mode || 'view'
+    };
+    return ringDetailSecurityEpoch_;
+}
+
+function ringDetailIsPhotoAllowed_(log) {
+    if (!log) return false;
+    if (!ringDetailTargetMatches_(log.vin, log.log_id)) return false;
+    var auth = ringDetailFindAuthorizedLog_(log.vin, log.log_id);
+    if (!auth) return false;
+    var mode = ringDetailActiveTarget_ && ringDetailActiveTarget_.mode;
+    if (mode === 'factory_edit') return !!auth.historyContentEditable;
+    return true;
+}
+
+function ringDetailMessageSaveFailed_() {
+    return '公開設定の保存を確認できません。表示を更新しています。';
+}
+
+async function ringReloadAuthorizedDetail_(vin, logId) {
+    var generation = ++ringDetailLoadGeneration_;
+    var context = ringCaptureRequestContext_();
+    window.ringDetailBlockPage_('履歴の閲覧権限を確認しています…');
+    if (!context.token || !getCurrentProfile() || !vin || !logId) {
+        window.ringDetailBlockPage_('ログイン状態と対象の履歴を確認してください。');
+        return;
+    }
+    var result;
+    try { result = await syncMaintenanceHistoryForVin(vin); }
+    catch (_) { result = { ok: false, error: 'NETWORK' }; }
+    if (generation !== ringDetailLoadGeneration_ || !ringRequestContextIsCurrent_(context)) return;
+    var log = result.ok && ringDetailFindAuthorizedLog_(vin, logId);
+    if (!log) {
+        window.ringDetailBlockPage_(result.ok ? ringDetailUserMessageRevoked_() : ringDetailUserMessageSyncFailed_(result));
+        return;
+    }
+    window.ringDetailRerenderAuthorized_(log);
+}
+
+function ringDetailInvalidatePhotos_(root) {
+    var scope = root && root.querySelectorAll ? root : document;
+    scope.querySelectorAll('img').forEach(function (img) {
+        img.ringPhotoRequest = { cancelled: true };
+        img.removeAttribute('src');
+        img.removeAttribute('srcset');
+        img.style.display = 'none';
+        img.alt = '';
+        img.ringDetailEpoch = -1;
+    });
+}
+
+function ringDetailSetPrintAndEditDisabled_(disabled) {
+    document.querySelectorAll('.ring-btn-print-sheet, .edit-btn, #editHistoryLink, #editArea a').forEach(function (el) {
+        if (disabled) {
+            el.setAttribute('disabled', 'disabled');
+            el.setAttribute('aria-hidden', 'true');
+            el.style.display = 'none';
+            if (el.tagName === 'A') el.removeAttribute('href');
+        }
+    });
+    var visHost = document.getElementById('ring-detail-vis-host');
+    if (visHost && disabled) visHost.innerHTML = '';
+}
+
+function ringDetailClearView_(options) {
+    options = options || {};
+    ringDetailActiveTarget_ = null;
+    ringDetailSecurityEpoch_++;
+    ringDetailInvalidatePhotos_(options.root || document);
+    ringDetailSetPrintAndEditDisabled_(true);
+    var message = options.message || ringDetailUserMessageRevoked_();
+    if (options.contentEl) {
+        options.contentEl.innerHTML = '<div class="card" role="alert"><div class="value">' + escapeHtml(message) + '</div></div>';
+    }
+    if (typeof options.afterClear === 'function') options.afterClear();
 }
 
 async function ringShowMaintenancePhoto_(log, img) {
+    if (!img || !log) return;
+    if (!ringDetailIsPhotoAllowed_(log)) return;
     var context = ringCaptureRequestContext_();
+    var epoch = ringDetailSecurityEpoch_;
     var request = {};
     img.ringPhotoRequest = request;
+    img.ringDetailEpoch = epoch;
     try {
         var url = log.photoUrl || log.partsPhoto;
         if (!url && log.hasPhoto) {
@@ -2470,15 +2709,20 @@ async function ringShowMaintenancePhoto_(log, img) {
             url = res.photoUrl;
         }
         if (!url || !ringRequestContextIsCurrent_(context) || img.ringPhotoRequest !== request) return;
+        if (img.ringDetailEpoch !== ringDetailSecurityEpoch_ || !ringDetailIsPhotoAllowed_(log)) return;
         img.src = url;
         img.style.display = 'block';
     } catch (err) {
-        if (img.ringPhotoRequest === request && ringRequestContextIsCurrent_(context)) img.alt = '写真を取得できません。再読み込みしてください。';
+        if (img.ringPhotoRequest === request && ringRequestContextIsCurrent_(context) && img.ringDetailEpoch === ringDetailSecurityEpoch_) {
+            img.alt = '写真を取得できません。再読み込みしてください。';
+        }
     }
 }
 
 function ringReadableHistoryRows_() {
-    var inspection = readLogsArray().filter(function (r) { return !isMaintenanceLogType(r); });
+    var inspection = readLogsArray()
+        .filter(function (r) { return !isMaintenanceLogType(r); })
+        .filter(ringLocalInspectionRowVisible_);
     if (!ringRequestContextIsCurrent_(ringHistoryContext_)) return inspection;
     return inspection.concat(Array.from(ringHistoryView_.values()));
 }
@@ -2832,12 +3076,11 @@ function mergeInspectionHistoryLocalAndServer(localList, serverList) {
     (serverList || []).forEach((item) => {
         const k = keyOf(item);
         if (k.startsWith("fallback:")) return;
-        if (!map.has(k)) {
-            const copy = JSON.parse(JSON.stringify(item));
-            copy.type = copy.type || "inspection";
-            copy._fromServer = true;
-            map.set(k, copy);
-        }
+        const copy = Object.assign({}, item, {_fromServer:true});
+        const local = map.get(k);
+        // Older server rows omitted checks. Keep the authenticated author's local detail.
+        if (local) for (const field of ['checks','userChecks']) if (!copy[field] && local[field]) copy[field] = local[field];
+        map.set(k, copy);
     });
     return Array.from(map.values());
 }
@@ -2864,7 +3107,7 @@ function ringCanEditManagedVehicles_(profile) {
 
 /** 現プロフィールの所有者に一致するローカル車両行（VINのみで先頭一致しない） */
 function ringFindLocalVehicleIndexByOwner_(list, vin, profile) {
-    list = list || loadVehicles();
+    list = list || ringStoredVehicles_();
     var vinNorm = _normalize(vin);
     if (!vinNorm || !profile) return -1;
     for (var idx = 0; idx < list.length; idx++) {
@@ -2880,8 +3123,8 @@ function ringFindLocalVehicleIndexForProfile_(list, vin, profile) {
     return ringFindLocalVehicleIndexByOwner_(list, vin, profile);
 }
 
-function ringFindLocalVehicleByOwner_(vin, profile) {
-    var list = loadVehicles();
+function ringFindLocalVehicleByOwner_(vin, profile, includeUnconfirmed) {
+    var list = includeUnconfirmed ? ringStoredVehicles_() : loadVehicles();
     var i = ringFindLocalVehicleIndexByOwner_(list, vin, profile);
     return i >= 0 ? list[i] : null;
 }
@@ -3116,8 +3359,9 @@ function ringFinalizeRetryQueueAfterFlush_(remaining, queueAtStart, completedIte
         seen[id] = true;
         out.push(stored);
     }
-    remaining.forEach(pushUnique);
     var latest = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
+    if (Array.isArray(latest)) latest.filter(it => it && it.registrationDenied).forEach(pushUnique);
+    remaining.forEach(pushUnique);
     if (Array.isArray(latest)) latest.forEach(pushUnique);
     (queueAtStart || []).forEach(pushUnique);
     return out;
@@ -3275,7 +3519,7 @@ function ringServerVehicleRowMatchesProfile_(row, profile) {
         return shopId && String(row.shopId || '').trim() === shopId;
     }
     var uid = String(profile.userId || '').trim();
-    return uid && String(row.userId || '').trim() === uid;
+    return uid && !String(row.shopId || '').trim() && String(row.userId || '').trim() === uid;
 }
 
 /**
@@ -3298,6 +3542,8 @@ function ringVehicleDisplayName_(car) {
 function ringBuildVehicleGasPayload_(merged, profile) {
     var payload = Object.assign({}, merged);
     delete payload.lastMaint;
+    delete payload.registrationConfirmed;
+    delete payload.registrationUnconfirmed;
     delete payload.inspectMonths;
     delete payload.shopName;
     delete payload.shopType;
@@ -3364,7 +3610,7 @@ function ringPersistVehicleNicknameAfterGas_(vin, gasResult, payloadHadNickname,
     var vinNorm = _normalize(vin);
     if (!vinNorm) return;
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var list = loadVehicles();
+    var list = ringStoredVehicles_();
     var i = ringFindLocalVehicleIndexForProfile_(list, vinNorm, profile);
     if (i < 0) return;
     var car = list[i];
@@ -3472,7 +3718,7 @@ function ringApplyVehicleNicknameConflictFromGas_(vin, gasJson, profile, opts) {
     var cloud = ringNormalizeVehicleNicknameValue_(gasJson.nickname);
     var vinNorm = _normalize(vin);
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var list = loadVehicles();
+    var list = ringStoredVehicles_();
     var i = ringFindLocalVehicleIndexForProfile_(list, vinNorm, profile);
     if (i < 0) return;
     if (!ringVehicleNicknameRevMatchesRequest_(list[i], opts.requestNicknameRev)) {
@@ -3583,7 +3829,7 @@ function ringRetrySyncVehicleUpdateItem_(item, profile) {
     }
     var vinNorm = _normalize(item.payload.vin);
     if (!vinNorm) return { item: item, drop: false };
-    var car = ringFindLocalVehicleByOwner_(vinNorm, profile);
+    var car = ringFindLocalVehicleByOwner_(vinNorm, profile, true);
     if (!car) return { item: item, drop: false };
     var localRev = ringGetVehicleSaveRev_(car);
     var payRev = parseInt(item.payload.vehicleSaveRev, 10) || 0;
@@ -3675,11 +3921,16 @@ function ringMarkVehicleSyncedAfterGas_(vin, profile, gasJson, payloadHadNicknam
     opts = opts || {};
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
     if (!profile) return;
-    var list = loadVehicles();
+    var list = ringStoredVehicles_();
     var i = ringFindLocalVehicleIndexByOwner_(list, vin, profile);
     if (i < 0) return;
     if (gasJson && gasJson.success !== false) {
         var dirty = ringAdvanceVehicleServerRev_(list[i], gasJson.serverRev);
+        if (gasJson.success === true && !profile.shopId && !ringVehicleRegistrationVisible_(list[i])) {
+            list[i].registrationConfirmed = true;
+            delete list[i].registrationUnconfirmed;
+            dirty = true;
+        }
         var savedSnap = gasJson.vehicle && typeof gasJson.vehicle === 'object'
             ? gasJson.vehicle : opts.requestSnapshot;
         if (dirty && savedSnap) ringSetVehicleServerBase_(list[i], savedSnap);
@@ -3726,7 +3977,7 @@ function ringAdvanceServerRevAfterNicknameOnly_(vin, profile, gasJson) {
     var next = ringParseServerRev_(gasJson.serverRev);
     if (next == null) return;
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var list = loadVehicles();
+    var list = ringStoredVehicles_();
     var i = ringFindLocalVehicleIndexByOwner_(list, vin, profile);
     if (i < 0) return;
     var cur = ringParseServerRev_(list[i].serverRev);
@@ -3877,7 +4128,7 @@ function ringApplyVehicleConflictMerge_(car, server, plan, choices) {
  */
 function ringPrepareVehicleConflictMerge_(vin, profile, choices) {
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var list = loadVehicles();
+    var list = ringStoredVehicles_();
     var i = ringFindLocalVehicleIndexByOwner_(list, vin, profile);
     if (i < 0) return { ok: false, error: 'VEHICLE_NOT_FOUND_LOCAL' };
     var car = list[i];
@@ -3927,7 +4178,7 @@ function ringRetryPayloadMatchesServer_(payload, response, profile) {
 function ringRecordVehicleConflictFromGas_(vin, gasJson, profile, opts) {
     opts = opts || {};
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var list = loadVehicles();
+    var list = ringStoredVehicles_();
     var i = ringFindLocalVehicleIndexByOwner_(list, vin, profile);
     if (i < 0) return 'none';
     var car = list[i];
@@ -4125,9 +4376,9 @@ async function updateVehicleNicknameOnly(vin, nickname, opts) {
     if (ringIsBizProfile_(profile) && !ringCanEditManagedVehicles_(profile)) {
         return { success: false, error: 'MANAGED_VEHICLE_EDIT_DENIED', localSaved: false, serverSaved: false };
     }
-    var list = loadVehicles();
+    var list = ringStoredVehicles_();
     var i = ringFindLocalVehicleIndexByOwner_(list, vin, profile);
-    if (i < 0) {
+    if (i < 0 || !ringVehicleRegistrationVisible_(list[i])) {
         return { success: false, error: 'VEHICLE_NOT_FOUND_LOCAL', localSaved: false, serverSaved: false };
     }
     var car = list[i];
@@ -4395,7 +4646,7 @@ function ringVehiclePlateSuffixSaveRevMatchesRequest_(car, requestRev) {
  */
 function ringMarkVehiclePlateSuffixPending_(vin, profile, plateSuffix) {
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var list = loadVehicles();
+    var list = ringStoredVehicles_();
     var i = ringFindLocalVehicleIndexByOwner_(list, vin, profile);
     if (i < 0) return;
     var nextNorm = normalizePlateSuffixInput_(plateSuffix);
@@ -4410,7 +4661,7 @@ function ringMarkVehiclePlateSuffixPending_(vin, profile, plateSuffix) {
 
 function ringClearVehiclePlateSuffixPending_(vin, profile, plateSuffix) {
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var list = loadVehicles();
+    var list = ringStoredVehicles_();
     var i = ringFindLocalVehicleIndexByOwner_(list, vin, profile);
     if (i < 0) return;
     var norm = normalizePlateSuffixInput_(plateSuffix == null ? list[i].plateSuffix : plateSuffix);
@@ -4428,7 +4679,7 @@ function ringApplyFleetPlateSuffixFromGas_(vin, profile, gasJson, opts) {
     opts = opts || {};
     if (!gasJson || gasJson.success === false) return false;
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var list = loadVehicles();
+    var list = ringStoredVehicles_();
     var i = ringFindLocalVehicleIndexByOwner_(list, vin, profile);
     if (i < 0) return false;
     if (!ringVehiclePlateSuffixSaveRevMatchesRequest_(list[i], opts.requestPlateSuffixSaveRev)) {
@@ -4461,7 +4712,7 @@ function ringApplyFleetPlateSuffixFromGas_(vin, profile, gasJson, opts) {
         return false;
     }
     ringClearVehiclePlateSuffixPending_(vin, profile, raw);
-    list = loadVehicles();
+    list = ringStoredVehicles_();
     i = ringFindLocalVehicleIndexByOwner_(list, vin, profile);
     if (i < 0) return true;
     if (ringAdvanceVehicleServerRev_(list[i], gasJson.serverRev)) {
@@ -6004,6 +6255,10 @@ function mergeVehiclesLocalAndServer(localList, serverList, opts) {
         } else if (prev.plateSuffix != null) {
             merged.plateSuffix = prev.plateSuffix;
         }
+        if (profile && !isBiz) {
+            merged.registrationConfirmed = true;
+            delete merged.registrationUnconfirmed;
+        }
         if (!merged.createdAt && prev.createdAt) merged.createdAt = prev.createdAt;
         if (!merged.createdAt) merged.createdAt = new Date().toISOString();
         ringApplyVehicleInspectionDerivedFields_(merged);
@@ -6026,6 +6281,10 @@ function mergeVehiclesLocalAndServer(localList, serverList, opts) {
             ringVehicleCloudUnsyncPending_(car, profile);
         var pendingQueue = typeof ringVehicleOwnerHasPendingVehicleQueue_ === 'function' &&
             ringVehicleOwnerHasPendingVehicleQueue_(car.vin, profile);
+        if (profile && !isBiz && (!ringVehicleRegistrationVisible_(car) || pendingLocal || pendingNick || pendingQueue)) {
+            car.registrationUnconfirmed = true;
+            return;
+        }
         if (!pendingLocal && !pendingNick && !pendingQueue) {
             map.delete(k);
         }
@@ -6052,7 +6311,7 @@ async function syncVehiclesFromServer(options) {
         if (!json || json.success === false || !Array.isArray(json.vehicles)) {
             return result(false, (json && json.error) || 'GET_VEHICLES_FAILED');
         }
-        const merged = mergeVehiclesLocalAndServer(loadVehicles(), json.vehicles, {
+        const merged = mergeVehiclesLocalAndServer(ringStoredVehicles_(), json.vehicles, {
             profile: profile,
             userId: profile && profile.userId ? String(profile.userId) : '',
             shopId: profile && profile.shopId ? String(profile.shopId) : '',
@@ -6345,7 +6604,7 @@ function ringClearLocalVehiclePendingForRestore_(vin, profile) {
     var vinNorm = _normalize(vin);
     if (!vinNorm) return;
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var list = loadVehicles();
+    var list = ringStoredVehicles_();
     var i = typeof ringFindLocalVehicleIndexByOwner_ === 'function'
         ? ringFindLocalVehicleIndexByOwner_(list, vin, profile)
         : -1;
@@ -6431,7 +6690,7 @@ async function ringSyncAfterVehicleRestore_(vin) {
 function ringRemoveLocalVehicleFromList_(rawVin, profile) {
     var vinNorm = _normalize(rawVin);
     if (!vinNorm) return { removed: false, reason: 'VIN_EMPTY' };
-    var list = loadVehicles();
+    var list = ringStoredVehicles_();
     var updated = list.filter(function (v) {
         if (_normalize(v.vin) !== vinNorm) return true;
         if (!profile || !ringIsMyVehicleRecord_(v, profile)) return true;
@@ -6676,17 +6935,15 @@ function ringCountLocalUserVehicles_(profile) {
     if (!profile) return 0;
     var uid = String(profile.userId || '').trim();
     if (!uid) return 0;
-    return loadVehicles().filter(function (v) {
-        return String(v.userId || v.ownerId || '').trim() === uid;
-    }).length;
+    return ringLoadMyVehicles_(profile).length;
 }
 
 function ringUserOwnsVinLocal_(profile, vin) {
     if (!profile || !vin) return false;
     var uid = String(profile.userId || '').trim();
     var norm = _normalize(vin);
-    return loadVehicles().some(function (v) {
-        return _normalize(v.vin) === norm && String(v.userId || v.ownerId || '').trim() === uid;
+    return ringLoadMyVehicles_(profile).some(function (v) {
+        return _normalize(v.vin) === norm;
     });
 }
 
@@ -6762,12 +7019,86 @@ function ringHandleForegroundVehicleConflict_(vin, err, profile, gasPayload, gas
  * 車両の追加・更新
  * @param {object} v
  */
+function ringHoldDeniedRegistration_(vin, profile, reason) {
+    const queue = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
+    let changed = false;
+    for (const item of queue) {
+        if (item.action !== 'vehicle' || _normalize(item.payload?.vin) !== _normalize(vin) ||
+            !ringRetryQueueItemMayFlush_(item, profile)) continue;
+        item.registrationDenied = true;
+        ringRetryQueueMarkBlocked_(item, reason, 'permanent');
+        changed = true;
+    }
+    if (changed) localStorage.setItem(DB_RETRY_QUEUE, JSON.stringify(queue));
+}
+
+async function ringRegisterPersonalVehicle_(draft, ownerChoice, profile, previous, opts) {
+    const ctx = ringCaptureRequestContext_();
+    const fail = error => ({success:false, error, localSaved:false, serverSaved:false, queued:false});
+    if (!ctx.token || !profile?.userId || !ringIsMyVehicleRecord_(draft, profile)) return fail('AUTH_REQUIRED');
+    const payload = ringBuildVehicleGasPayload_(draft, profile);
+    if (typeof ownerChoice === 'boolean') payload.ownerConfirmed = ownerChoice;
+    payload.vehicleSaveRev = ringGetVehicleSaveRev_(draft);
+    let challenge = false;
+    let response;
+    function storeDraft(approved) {
+        const rows = ringStoredVehicles_();
+        const i = ringFindLocalVehicleIndexByOwner_(rows, draft.vin, profile);
+        const cur = i >= 0 ? rows[i] : null;
+        if (JSON.stringify(cur) !== JSON.stringify(previous)) return false;
+        const next = Object.assign({}, draft);
+        next.registrationConfirmed = approved || ringVehicleRegistrationVisible_(cur);
+        next.registrationUnconfirmed = !next.registrationConfirmed;
+        if (i < 0) rows.push(next); else rows[i] = next;
+        localStorage.setItem(DB_VEHICLES, JSON.stringify(rows));
+        return true;
+    }
+    try {
+        response = await sendToGAS_Safe('vehicle', payload);
+        if (!ringRequestContextIsCurrent_(ctx)) return fail('STALE_SESSION');
+        if (response?.error === 'OWNER_CLAIM_REQUIRED') {
+            challenge = true;
+            ringHoldDeniedRegistration_(draft.vin, profile, response.error);
+            if (ownerChoice === false || !window.ringOwnerPlatformUi?.showOwnerClaimModal) return fail(response.error);
+            const proof = await window.ringOwnerPlatformUi.showOwnerClaimModal(draft.vin);
+            if (!ringRequestContextIsCurrent_(ctx)) return fail('STALE_SESSION');
+            if (!proof?.claimToken) return fail('OWNER_CLAIM_REQUIRED');
+            response = await sendToGAS_Safe('vehicle', {...payload, claimToken:proof.claimToken});
+        }
+    } catch (err) {
+        if (!ringRequestContextIsCurrent_(ctx)) return fail('STALE_SESSION');
+        if (ringIsGasVehicleConflictError_(err.message) && ringVehicleRegistrationVisible_(previous)) {
+            return ringHandleForegroundVehicleConflict_(draft.vin, err, profile, payload, 'vehicle', opts);
+        }
+        const transportFailure = !err.gasResponse && /^(NETWORK_ERROR|REQUEST_TIMEOUT|OFFLINE|HTTP_(408|429|5\d\d))$/.test(err.message);
+        if (challenge || !transportFailure) {
+            if (ringIsGasVehicleHardDenyError_(err.message) || /^(LIMIT_REACHED|OWNER_CHANGED|CLAIM_TOKEN_)/.test(err.message)) {
+                ringHoldDeniedRegistration_(draft.vin, profile, err.message);
+            }
+            return fail(err.message);
+        }
+        if (!storeDraft(false)) return fail('車両情報が更新されました。一覧から再確認してください。');
+        enqueueRetry('vehicle', payload, profile);
+        return {success:false, error:err.message, queued:true, localSaved:true, serverSaved:false};
+    }
+    if (!ringRequestContextIsCurrent_(ctx)) return fail('STALE_SESSION');
+    if (response?.success !== true) return fail(response?.error || 'VEHICLE_NOT_CONFIRMED');
+    ++ringVehicleReadSerial_;
+    if (storeDraft(true)) {
+        ringMarkVehicleSyncedAfterGas_(draft.vin, profile, response,
+            ringVehicleGasPayloadIncludesNickname_(payload), ringVehicleGasResponseSyncOpts_(payload));
+    } else {
+        await syncVehiclesFromServer({silentToast:true});
+    }
+    return {success:true, vin:draft.vin, localSaved:true, serverSaved:true, queued:false};
+}
+
 async function addVehicle(v, opts) {
     var profileGuard = typeof getCurrentProfile === 'function' ? getCurrentProfile() : null;
     if (ringIsBizProfile_(profileGuard) && !ringCanEditManagedVehicles_(profileGuard)) {
         return { success: false, error: 'MANAGED_VEHICLE_EDIT_DENIED', localSaved: false, serverSaved: false, queued: false };
     }
-    const list = loadVehicles();
+    const list = ringStoredVehicles_();
     const i = ringFindLocalVehicleIndexByOwner_(list, v.vin, profileGuard);
     if (i === -1) {
         var profile = profileGuard;
@@ -6791,6 +7122,9 @@ async function addVehicle(v, opts) {
         } else if (i !== -1 && list[i].nicknameRev != null) {
             merged.nicknameRev = ringGetVehicleNicknameRev_(list[i]);
         }
+    }
+    if (!ringIsBizProfile_(profileGuard)) {
+        return ringRegisterPersonalVehicle_(merged, v.ownerConfirmed, profileGuard, backupAdd, opts);
     }
     if (i !== -1) list[i] = merged; else list.push(merged);
     localStorage.setItem(DB_VEHICLES, JSON.stringify(list));
@@ -6842,7 +7176,7 @@ async function addVehicle(v, opts) {
         }
         if (/LIMIT_REACHED/i.test(msg)) {
             if (i === -1) {
-                const revertList = loadVehicles();
+                const revertList = ringStoredVehicles_();
                 const ri = ringFindLocalVehicleIndexByOwner_(revertList, v.vin, profileGuard);
                 if (ri !== -1) {
                     revertList.splice(ri, 1);
@@ -6852,7 +7186,7 @@ async function addVehicle(v, opts) {
             return { success: false, error: 'LIMIT_REACHED', localSaved: false, serverSaved: false, queued: false };
         }
         if (ringIsGasVehicleHardDenyError_(msg)) {
-            var revListA = loadVehicles();
+            var revListA = ringStoredVehicles_();
             var riA = ringFindLocalVehicleIndexByOwner_(revListA, v.vin, profileGuard);
             if (riA >= 0 && ringGetVehicleSaveRev_(revListA[riA]) === gasPayload.vehicleSaveRev) {
                 if (i === -1) {
@@ -6893,9 +7227,9 @@ async function updateVehicle(v, opts) {
     if (ringIsBizProfile_(profileGuardUpd) && !ringCanEditManagedVehicles_(profileGuardUpd)) {
         return { success: false, error: 'MANAGED_VEHICLE_EDIT_DENIED', localSaved: false, serverSaved: false };
     }
-    const list = loadVehicles();
+    const list = ringStoredVehicles_();
     const i = ringFindLocalVehicleIndexByOwner_(list, v.vin, profileGuardUpd);
-    if (i < 0) {
+    if (i < 0 || !ringVehicleRegistrationVisible_(list[i])) {
         return { success: false, error: 'VEHICLE_NOT_FOUND_LOCAL', localSaved: false, serverSaved: false };
     }
     const backupRow = JSON.parse(JSON.stringify(list[i]));
@@ -6955,7 +7289,7 @@ async function updateVehicle(v, opts) {
             return ringHandleForegroundVehicleConflict_(merged.vin, err, profile, gasPayload, 'update_vehicle', opts);
         }
         if (ringIsGasVehicleHardDenyError_(msg)) {
-            var revList = loadVehicles();
+            var revList = ringStoredVehicles_();
             var ri = ringFindLocalVehicleIndexByOwner_(revList, v.vin, profileGuardUpd);
             if (ri >= 0 && ringGetVehicleSaveRev_(revList[ri]) === gasPayload.vehicleSaveRev) {
                 revList[ri] = backupRow;
@@ -7019,7 +7353,7 @@ async function saveLog(d) {
             });
             return { logId: newLogId, localSaved: true, serverSaved: false, error: msg, queued: false };
         }
-        enqueueRetry('log', Object.assign({}, newEntry, { ownerResend: true }));
+        enqueueRetry('log', Object.assign({}, newEntry, { ownerResend: true }), profile);
         return { logId: newLogId, localSaved: true, serverSaved: false, error: err.message, queued: true };
     }
 }
@@ -7204,7 +7538,13 @@ async function sendToGAS_Safe(actionType, data, opts) {
     var requestContext = ringCaptureRequestContext_();
     try {
     const payload = JSON.parse(JSON.stringify(data || {}));
-    payload.action = actionType;
+    const dailyWireActions = {
+        get_daily_history: 'get_daily_history_v635', save_inspection: 'save_daily_inspection_v635',
+        update_daily_inspection: 'update_daily_inspection_v635',
+        get_maintenance_history: 'get_maintenance_history_v635', get_shop_maintenance_history: 'get_shop_maintenance_history_v635',
+        get_maintenance_photo: 'get_maintenance_photo_v635'
+    };
+    payload.action = dailyWireActions[actionType] || actionType;
 
     if (actionType === 'vehicle') {
         delete payload.number;
@@ -7254,6 +7594,7 @@ async function sendToGAS_Safe(actionType, data, opts) {
         if (json && typeof json === 'object') gasErrObj.gasResponse = json;
         throw gasErrObj;
     }
+    if ((actionType === 'save_inspection' || actionType === 'update_daily_inspection') && json.dailyAclVersion !== 1) throw new Error('DAILY_SERVER_VERSION_REQUIRED');
     return json;
     } catch (err) {
         if (!ringRequestContextIsCurrent_(requestContext) || String(err && err.message) === 'STALE_SESSION') throw new Error('STALE_SESSION');
@@ -7321,6 +7662,9 @@ function ringRetryQueueResolveOwner_(profile) {
 /** flush 可能か（所有者一致 + アカウント種別一致 + モード一致）。所有者不明・レガシー item は false */
 function ringRetryQueueItemMayFlush_(item, profile) {
     if (!item || !profile) return false;
+    if (item.action === 'log' && ringIsLocalDeviceInspectionRow_(item.payload)) return false;
+    if (profile.shopId && (item.action === 'save_inspection' || item.action === 'update_daily_inspection') &&
+        (!item.dailyStaffId || String(item.dailyStaffId) !== String(profile.userId))) return false;
     var shopOwner = String(item.queueOwnerShopId || '').trim();
     var userOwner = String(item.queueOwnerUserId || '').trim();
     if (!shopOwner && !userOwner) return false;
@@ -7378,7 +7722,7 @@ function ringRetryQueueBuildFlushContext_(item) {
 /**
  * GAS 失敗分を再送キューへ（C-01）
  */
-function enqueueRetry(action, payload) {
+function enqueueRetry(action, payload, sourceProfile) {
     const queue = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
     let key = action + ':' + (payload.log_id
         ? payload.log_id
@@ -7388,10 +7732,13 @@ function enqueueRetry(action, payload) {
     if (!payload.log_id && !payload.createdAt) {
         key += ':' + Date.now();
     }
+    var profile = sourceProfile === undefined ? getCurrentProfile() : sourceProfile;
+    if (action === 'save_inspection' || action === 'update_daily_inspection') {
+        key += ':' + JSON.stringify([profile?.shopType, profile?.shopId || '', profile?.userId]);
+    }
     if (queue.some((item) => item.key === key)) return;
     const stored = JSON.parse(JSON.stringify(payload || {}));
     delete stored.action;
-    var profile = typeof getCurrentProfile === 'function' ? getCurrentProfile() : null;
     var ownerMeta = ringRetryQueueResolveOwner_(profile);
     var entry = {
         key,
@@ -7401,6 +7748,7 @@ function enqueueRetry(action, payload) {
         retryCount: 0,
         queuedAt: new Date().toISOString()
     };
+    if (profile && profile.shopId && (action === 'save_inspection' || action === 'update_daily_inspection')) entry.dailyStaffId = profile.userId;
     if (ownerMeta) {
         if (ownerMeta.queueOwnerAccountKind) entry.queueOwnerAccountKind = ownerMeta.queueOwnerAccountKind;
         if (ownerMeta.queueOwnerMode) entry.queueOwnerMode = ownerMeta.queueOwnerMode;
@@ -7426,6 +7774,7 @@ function enqueueRetry(action, payload) {
  * 日常点検を GAS へ送信。VIN/車両エラーはキューに載せず、それ以外は再送キューへ（C-04 続き）
  */
 async function saveInspectionToGasWithRetry(payload) {
+    const sourceProfile = getCurrentProfile();
     const data = payload && typeof payload === 'object'
         ? JSON.parse(JSON.stringify(payload))
         : {};
@@ -7435,7 +7784,7 @@ async function saveInspectionToGasWithRetry(payload) {
     } catch (err) {
         const msg = String(err && err.message ? err.message : err || '');
         if (/VEHICLE_NOT_REGISTERED/.test(msg) && ringVehicleOwnerHasQueuedVehicleWrite_(data.vin)) {
-            enqueueRetry('save_inspection', data);
+            enqueueRetry('save_inspection', data, sourceProfile);
             return { serverSaved: false, queued: true, error: msg };
         }
         if (/DAILY_INSPECTION_LOG_ID_CONFLICT/.test(msg)) {
@@ -7452,7 +7801,7 @@ async function saveInspectionToGasWithRetry(payload) {
             });
             return { serverSaved: false, hardFail: true, error: msg };
         }
-        enqueueRetry('save_inspection', data);
+        enqueueRetry('save_inspection', data, sourceProfile);
         return { serverSaved: false, queued: true, error: msg };
     }
 }
@@ -7462,6 +7811,7 @@ async function saveInspectionToGasWithRetry(payload) {
  * @param {object} payload
  */
 async function updateDailyInspectionToGasWithRetry(payload) {
+    const sourceProfile = getCurrentProfile();
     const data = payload && typeof payload === 'object'
         ? JSON.parse(JSON.stringify(payload))
         : {};
@@ -7477,7 +7827,7 @@ async function updateDailyInspectionToGasWithRetry(payload) {
             });
             return { serverSaved: false, hardFail: true, error: msg };
         }
-        enqueueRetry('update_daily_inspection', data);
+        enqueueRetry('update_daily_inspection', data, sourceProfile);
         return { serverSaved: false, queued: true, error: msg };
     }
 }
@@ -7543,6 +7893,16 @@ async function flushRetryQueue(opts) {
             }
             var flushItem = platePrep.item;
             ringEnsureQueueItemId_(flushItem, sendProfile);
+            if (flushItem.action === 'vehicle' && !sendProfile?.shopId) {
+                const live = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []).find(entry =>
+                    ringResolveQueueItemId_(entry) === ringResolveQueueItemId_(flushItem));
+                if (live?.registrationDenied || flushItem.payload?.claimToken) {
+                    ringRetryQueueMarkBlocked_(flushItem, live?.blockedError || 'OWNER_CLAIM_REQUIRED', 'permanent');
+                    flushItem.registrationDenied = true;
+                    ringRetryQueuePushOrKeep_(remaining, flushItem);
+                    continue;
+                }
+            }
             if (flushItem.retryStopped) {
                 if (opts.resumeStopped && !ringRetryQueueItemIsBlocked_(flushItem)) {
                     flushItem.retryStopped = false;
@@ -7575,6 +7935,12 @@ async function flushRetryQueue(opts) {
                 }
                 var applyProfile = ringProfileFromFlushSnapshot_(flushOwnerSnap.profile) || sendProfile;
                 var flushVin = flushItem.payload && flushItem.payload.vin;
+                if (flushItem.action === 'vehicle' && flushJson?.error === 'OWNER_CLAIM_REQUIRED') {
+                    flushItem.registrationDenied = true;
+                    ringRetryQueueMarkBlocked_(flushItem, flushJson.error, 'permanent');
+                    ringRetryQueuePushOrKeep_(remaining, flushItem);
+                    continue;
+                }
                 var flushHadNick = ringVehicleGasPayloadIncludesNickname_(flushItem.payload);
                 if (flushItem.action === 'update_vehicle' && flushItem.payload && flushItem.payload.nicknameOnly) {
                     if (flushJson && ringIsGasVehicleHardDenyError_(String(flushJson.error || ''))) {
@@ -7642,6 +8008,7 @@ async function flushRetryQueue(opts) {
                 }
                 if ((flushItem.action === 'update_vehicle' || flushItem.action === 'vehicle') && flushJson &&
                     flushJson.success === true) {
+                    if (flushItem.action === 'vehicle') ++ringVehicleReadSerial_;
                     ringMarkVehicleSyncedAfterGas_(flushVin, applyProfile, flushJson, flushHadNick,
                         Object.assign({}, flushSyncOpts, { deferPlateQueue: true }));
                     var pendingPlate = ringFindLocalVehicleByOwner_(flushVin, applyProfile);
@@ -7698,7 +8065,9 @@ async function flushRetryQueue(opts) {
                     continue;
                 }
                 var flushErrMsg = String(e && e.message ? e.message : e || '');
-                if (ringIsGasVehicleHardDenyError_(flushErrMsg)) {
+                if ((flushItem.action === 'vehicle' && !sendProfile?.shopId && e.gasResponse &&
+                    !ringIsGasVehicleConflictError_(flushErrMsg) && !/AUTH_|SESSION_|LOCK_|BUSY/.test(flushErrMsg)) ||
+                    ringIsGasVehicleHardDenyError_(flushErrMsg)) {
                     ringRetryQueueMarkBlocked_(flushItem, flushErrMsg, 'permanent');
                     ringRetryQueuePushOrKeep_(remaining, flushItem);
                     continue;
@@ -7922,6 +8291,7 @@ function ringReleaseBlockedRetryItems_(items, profile) {
     if (!Array.isArray(q)) return;
     q.forEach(function (item) {
         if (!item || !ids[ringResolveQueueItemId_(item)]) return;
+        if (item.registrationDenied) return;
         if (!ringRetryQueueItemMayFlush_(item, profile)) return;
         ringEnsureQueueItemId_(item, profile);
         delete item.blockedKind;
@@ -7951,7 +8321,7 @@ function ringApplyVehicleServerSnapshot_(car, snap) {
 /** 競合解決: この端末の変更を破棄し、サーバーの最新内容に合わせる */
 async function ringResolveVehicleConflictUseServer_(vin, profile) {
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var list = loadVehicles();
+    var list = ringStoredVehicles_();
     var i = ringFindLocalVehicleIndexByOwner_(list, vin, profile);
     if (i < 0) return { success: false, error: 'VEHICLE_NOT_FOUND_LOCAL' };
     var car = list[i];
@@ -8007,7 +8377,7 @@ async function ringResolveNicknameConflict_(vin, useLocal, profile) {
         });
         if (!res || !res.success) return res;
     }
-    var list = loadVehicles();
+    var list = ringStoredVehicles_();
     var i = ringFindLocalVehicleIndexByOwner_(list, vin, profile);
     if (i >= 0 && list[i].nicknameConflict) {
         delete list[i].nicknameConflict;
@@ -10911,6 +11281,16 @@ window.ringVehicleOwnerHasPendingVehicleQueue_ = ringVehicleOwnerHasPendingVehic
 window.ringAbandonRetryQueueForVehicleOwner_ = ringAbandonRetryQueueForVehicleOwner_;
 window.ringTryRemoveLocalVehicleAfterDeleteNotFound_ = ringTryRemoveLocalVehicleAfterDeleteNotFound_;
 window.syncMaintenanceHistoryForVin = syncMaintenanceHistoryForVin;
+window.ringDetailFindAuthorizedLog_ = ringDetailFindAuthorizedLog_;
+window.ringDetailBeginAuthorizedView_ = ringDetailBeginAuthorizedView_;
+window.ringDetailClearView_ = ringDetailClearView_;
+window.ringDetailUserMessageRevoked_ = ringDetailUserMessageRevoked_;
+window.ringDetailUserMessageSyncFailed_ = ringDetailUserMessageSyncFailed_;
+window.ringDetailTargetMatches_ = ringDetailTargetMatches_;
+window.ringReloadAuthorizedDetail_ = ringReloadAuthorizedDetail_;
+window.ringLocalInspectionOwnerKey_ = ringLocalInspectionOwnerKey_;
+window.ringLocalInspectionRowVisible_ = ringLocalInspectionRowVisible_;
+window.ringHistoryPageEmergencyClear_ = ringHistoryPageEmergencyClear_;
 window.ringRunPageSync_ = ringRunPageSync_;
 window.ringSetPageSyncMeta_ = ringSetPageSyncMeta_;
 window.ringGetPageSyncMeta_ = ringGetPageSyncMeta_;

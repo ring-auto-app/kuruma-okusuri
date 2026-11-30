@@ -12,8 +12,8 @@
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
   
-  <link rel="stylesheet" href="common.css?v=20261124-v63" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
-  <script src="app.js?v=20261124-v63" integrity="sha256-645vPH4MTgjeU6LL/7P8zH4puZsFIZ7Eb6v1qkerz0U= sha256-DrLryngbE0hXO0PbjL3Wf8gZA3tWX2/w50QS/ApI68U=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <link rel="stylesheet" href="common.css?v=20261130-v638" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
+  <script src="app.js?v=20261130-v638" integrity="sha256-tbNZb/G42Uj5SgQYeacxGFiloiBtL/Dyxb4Xe3h89ac= sha256-FXB7qzJ/EsSMIuOAimyUp+Gt0LQomisQoBnqR6vOMWk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
   <script src="theme.js"></script>
   <script src="car-add-date.js"></script>
   <script src="ring-media-import.js?v=20261114-v39"></script>
@@ -234,7 +234,8 @@
     }
 
     /** 整備履歴・日常点検から最新走行距離を取得 */
-    function ringDealerLatestMileage_(vin) {
+    async function ringDealerLatestMileage_(vin) {
+      const context = ringCaptureRequestContext_();
       vin = ringDealerNormVin_(vin);
       if (!vin) return null;
       var best = null;
@@ -253,10 +254,10 @@
         ringReadableHistoryRows_()
           .filter(function (l) { return ringDealerNormVin_(l.vin) === vin; })
           .forEach(function (l) { consider(l.mileage, l.date); });
-        safeJsonParse(localStorage.getItem('inspections_v1'), [])
-          .filter(function (l) { return ringDealerNormVin_(l.vin) === vin; })
+        (await ringDailyRowsForView_(vin))
           .forEach(function (l) { consider(l.mileage, l.date || l.createdAt); });
       } catch (e) { /* ignore */ }
+      if (!ringRequestContextIsCurrent_(context) || _normalize(document.getElementById('inVin').value) !== _normalize(vin)) return null;
       return best;
     }
 
@@ -283,8 +284,7 @@
       }
       var mileageEl = document.getElementById('inMileage');
       if (mileageEl && !mileageEl.value) {
-        var latest = ringDealerLatestMileage_(vin);
-        if (latest != null && !isNaN(latest)) mileageEl.value = latest;
+        ringApplyDailyMileageHint_(mileageEl, vin, ringDealerLatestMileage_);
       }
     }
 
@@ -304,10 +304,8 @@
       if (rec) {
         ringDealerApplyVehiclePrefill_(rec, vin);
       } else if (!document.getElementById('inMileage').value) {
-        var latestOnly = ringDealerLatestMileage_(vin);
-        if (latestOnly != null && !isNaN(latestOnly)) {
-          document.getElementById('inMileage').value = latestOnly;
-        }
+        const field = document.getElementById('inMileage');
+          ringApplyDailyMileageHint_(field, vin, ringDealerLatestMileage_);
       }
 
       if (typeof ringFetchAndApplyVehicleInfoByVin_ === 'function') {

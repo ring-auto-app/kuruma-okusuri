@@ -11,8 +11,8 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
-  <link rel="stylesheet" href="common.css?v=20261124-v63" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
-  <script src="app.js?v=20261124-v63" integrity="sha256-645vPH4MTgjeU6LL/7P8zH4puZsFIZ7Eb6v1qkerz0U= sha256-DrLryngbE0hXO0PbjL3Wf8gZA3tWX2/w50QS/ApI68U=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <link rel="stylesheet" href="common.css?v=20261130-v638" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
+  <script src="app.js?v=20261130-v638" integrity="sha256-tbNZb/G42Uj5SgQYeacxGFiloiBtL/Dyxb4Xe3h89ac= sha256-FXB7qzJ/EsSMIuOAimyUp+Gt0LQomisQoBnqR6vOMWk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
   <script src="theme.js"></script>
   <style>
     .car-vin  { font-size: 12px; color: var(--muted); font-weight: 800; line-height: 17px; }
@@ -284,7 +284,8 @@
     }
 
     function isInspectionEditableToday_(item) {
-      return ringDailyHistoryDateIso_(item) === ringTodayIsoLocal_();
+      const profile = getCurrentProfile();
+      return !!profile?.shopId && ['master','staff','inspector'].includes(profile.role) && ringDailyHistoryDateIso_(item) === ringTodayIsoLocal_();
     }
 
     function openEditInspection(logId, event) {
@@ -329,6 +330,7 @@
     const itemNameMap = {};
     inspectionData.forEach(g => g.items.forEach(it => { itemNameMap[it.id] = it.name; }));
 
+    ringGuardInspectionPage_();
     window.addEventListener('DOMContentLoaded', () => {
       showLoading("読込中", "履歴を読み込み中…");
       (async () => {
@@ -343,7 +345,7 @@
           };
         }
         document.getElementById('dispVin').textContent = `VIN: ${currentVin || '未指定'}`;
-        const vehicles = safeJsonParse(localStorage.getItem('nappy_vehicles_v1'), []);
+        const vehicles = loadVehicles();
         const car = ringDailyHistoryResolveOwnVehicle_(vehicles, currentVin);
         document.getElementById('dispName').textContent = car ? (car.model || car.nickname || "名称未設定") : "車両名未設定";
         await fetchLocalHistory();
@@ -352,20 +354,10 @@
     });
 
     async function fetchLocalHistory() {
-      const allLogs = safeJsonParse(localStorage.getItem('inspections_v1'), []);
-      const vNorm = normVinDaily(currentVin);
-      const local = allLogs.filter(log =>
-        normVinDaily(log.vin) === vNorm && log.type && String(log.type).startsWith('inspection'));
-
-      let server = [];
-      if (typeof fetchDailyHistoryFromGas === 'function') {
-        server = await fetchDailyHistoryFromGas(currentVin);
-      }
-      if (typeof mergeInspectionHistoryLocalAndServer === 'function') {
-        fetchedData = mergeInspectionHistoryLocalAndServer(local, server);
-      } else {
-        fetchedData = local;
-      }
+      const context = ringCaptureRequestContext_();
+      const rows = await ringDailyRowsForView_(currentVin);
+      if (!ringRequestContextIsCurrent_(context)) return;
+      fetchedData = rows;
 
       const now = new Date();
       curYear  = now.getFullYear();
@@ -488,7 +480,7 @@
 
             if (good) {
               mark.onclick = () => {
-                location.href = `daily_history_detail.html?logId=${item.log_id}&vin=${encodeURIComponent(currentVin)}`;
+                location.href = `daily_history_detail.html?logId=${encodeURIComponent(item.log_id)}&vin=${encodeURIComponent(currentVin)}`;
               };
             } else {
               mark.onclick = () => showPopup(item, day);
@@ -527,14 +519,14 @@
         const markTxt = good === null ? '－' : (good ? '○' : '×');
         const memo = item.memo || '異常なし';
         const editBtn = isInspectionEditableToday_(item)
-          ? `<button type="button" class="edit-btn" onclick="openEditInspection('${String(item.log_id || '').replace(/'/g, "\\'")}', event)">修正</button>`
+          ? `<button type="button" class="edit-btn" data-log-id="${escapeHtml(item.log_id)}" onclick="openEditInspection(this.dataset.logId, event)">修正</button>`
           : '';
         return `
           <div class="list-row-wrap">
-            <a href="daily_history_detail.html?logId=${item.log_id}&vin=${encodeURIComponent(currentVin)}" class="list-row">
+            <a href="daily_history_detail.html?logId=${encodeURIComponent(item.log_id)}&vin=${encodeURIComponent(currentVin)}" class="list-row">
               <span class="list-mark ${markCls}">${markTxt}</span>
-              <span class="list-date">${item.date || '日付不明'}</span>
-              <span class="list-memo">${memo}</span>
+              <span class="list-date">${escapeHtml(item.date || '日付不明')}</span>
+              <span class="list-memo">${escapeHtml(memo)}</span>
             </a>
             ${editBtn}
           </div>`;
@@ -548,19 +540,19 @@
 
       const badItems = getBadItems(item);
       document.getElementById('popupItems').innerHTML = badItems.length
-        ? badItems.map(s => `<div class="popup-item">× ${s}</div>`).join('')
+        ? badItems.map(s => `<div class="popup-item">× ${escapeHtml(s)}</div>`).join('')
         : '<div style="font-size:13px;color:#666;">詳細データなし</div>';
 
       const memoEl = document.getElementById('popupMemo');
       if (item.memo) {
-        memoEl.textContent = `📝 ${item.memo}`;
+        memoEl.textContent = `📝 ${escapeHtml(item.memo)}`;
         memoEl.style.display = '';
       } else {
         memoEl.style.display = 'none';
       }
 
       document.getElementById('popupDetailBtn').onclick = () => {
-        location.href = `daily_history_detail.html?logId=${item.log_id}&vin=${encodeURIComponent(currentVin)}`;
+        location.href = `daily_history_detail.html?logId=${encodeURIComponent(item.log_id)}&vin=${encodeURIComponent(currentVin)}`;
       };
 
       document.getElementById('popupOverlay').classList.add('open');
@@ -594,7 +586,7 @@
       const period = document.querySelector('input[name="pPeriod"]:checked').value;
       closePrintModal();
 
-      const vehicles = safeJsonParse(localStorage.getItem('nappy_vehicles_v1'), []);
+      const vehicles = loadVehicles();
       const car = ringDailyHistoryResolveOwnVehicle_(vehicles, currentVin);
       const carLabel = car ? `${car.model || car.nickname || 'VIN'} (${currentVin})` : currentVin;
       const periodLabel = { '1week': '一週間分', '1month': '一か月分', '6month': '半年分' }[period]
@@ -605,6 +597,13 @@
 
       const body = format === 'list' ? buildListPrint(data, carLabel, periodLabel) : buildDetailPrint(data, carLabel, periodLabel);
       const win = window.open('', '_blank');
+      if (win) {
+        const ctx = ringCaptureRequestContext_();
+        const closePrint = () => { if (!win.closed) win.close(); };
+        window.addEventListener('pagehide', closePrint, {once:true});
+        win.addEventListener('storage', () => { if (!ringRequestContextIsCurrent_(ctx)) closePrint(); });
+        window.addEventListener('ring-auth-context-changed', closePrint, {once:true});
+      }
       win.document.write(`<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8">
           <title>車のお薬手帳</title>
         <style>
@@ -632,10 +631,10 @@
         const good = checkAllGood(item);
         const mark = good === null ? '－' : (good
           ? '<span class="good">○</span>' : '<span class="bad">×</span>');
-        return `<tr><td>${item.date || '不明'}</td><td>${mark}</td><td>${item.memo || '異常なし'}</td></tr>`;
+        return `<tr><td>${escapeHtml(item.date || '不明')}</td><td>${mark}</td><td>${escapeHtml(item.memo || '異常なし')}</td></tr>`;
       }).join('');
-      return `<h1>日常点検一覧 — ${carLabel}</h1>
-        <div class="sub">対象期間：${periodLabel}　／　全 ${data.length} 件</div>
+      return `<h1>日常点検一覧 — ${escapeHtml(carLabel)}</h1>
+        <div class="sub">対象期間：${escapeHtml(periodLabel)}　／　全 ${data.length} 件</div>
         <table><thead><tr><th>点検日</th><th>結果</th><th>メモ</th></tr></thead><tbody>${rows}</tbody></table>`;
     }
 
@@ -647,17 +646,17 @@
           group.items.forEach(it => {
             const val = (item.checks && item.checks[it.id]) || '－';
             const cls = val === '良' || val === '無' ? '' : (val === '点' ? 'bad' : '');
-            rows += `<div class="item-row"><span>${it.name}</span><span class="${cls}">${val}</span></div>`;
+            rows += `<div class="item-row"><span>${it.name}</span><span class="${cls}">${escapeHtml(val)}</span></div>`;
           });
         });
         return `<div class="record-block">
-          <div class="record-date">📅 ${item.date || '日付不明'}</div>
+          <div class="record-date">📅 ${escapeHtml(item.date || '日付不明')}</div>
           ${rows}
-          ${item.memo ? `<div style="margin-top:8px;font-size:12px;color:#666;">メモ：${item.memo}</div>` : ''}
+          ${item.memo ? `<div style="margin-top:8px;font-size:12px;color:#666;">メモ：${escapeHtml(item.memo)}</div>` : ''}
         </div>`;
       }).join('');
-      return `<h1>日常点検詳細 — ${carLabel}</h1>
-        <div class="sub">対象期間：${periodLabel}　／　全 ${data.length} 件</div>${blocks}`;
+      return `<h1>日常点検詳細 — ${escapeHtml(carLabel)}</h1>
+        <div class="sub">対象期間：${escapeHtml(periodLabel)}　／　全 ${data.length} 件</div>${blocks}`;
     }
   </script>
 </body>

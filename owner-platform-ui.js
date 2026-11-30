@@ -252,15 +252,15 @@
     };
   }
 
-  async function ringRefreshLogVisibilityFromCache_(log, vin) {
-    if (!log || !log.log_id || typeof global.getMaintenanceLogsByVin !== 'function') return log;
-    var fresh = global.getMaintenanceLogsByVin(vin).find(function (l) { return l && l.log_id === log.log_id; });
-    if (fresh) {
-      log.visibility = ringNormalizeHistoryVisibility_(fresh.visibility);
-      return fresh;
-    }
-    log.visibility = ringNormalizeHistoryVisibility_(log.visibility);
-    return log;
+  async function ringRefreshLogVisibilityFromCache_(log, vin, syncResult) {
+    if (!log || !log.log_id) return null;
+  if (syncResult && syncResult.ok !== true) return null;
+    var fresh = typeof global.ringDetailFindAuthorizedLog_ === 'function'
+      ? global.ringDetailFindAuthorizedLog_(vin, log.log_id)
+      : (typeof global.getMaintenanceLogsByVin === 'function'
+        ? global.getMaintenanceLogsByVin(vin).find(function (l) { return l && l.log_id === log.log_id; })
+        : null);
+    return fresh || null;
   }
 
   function filterEditableVisibilityLogs_(logs) {
@@ -377,33 +377,29 @@
       var wantPrivate = el.checked;
       var vis = wantPrivate ? 'private' : 'public';
       el.disabled = true;
-      var saved = false;
+      var context = global.ringCaptureRequestContext_();
+      var generation = global.ringDetailLoadGeneration_;
+      function current() {
+        return global.ringRequestContextIsCurrent_(context) && generation === global.ringDetailLoadGeneration_;
+      }
       try {
         var result = await OP.setHistoryVisibility(log.log_id, vis);
+        if (!current()) return;
         if (!result || result.success !== true) throw new Error('SAVE_FAILED');
-        saved = true;
-        log.visibility = ringNormalizeHistoryVisibility_(vis);
-        if (typeof global.showToast === 'function') global.showToast('success', '公開設定を保存しました');
-      } catch (e) {
+        if (vis === 'private') OP.purgeSensitiveCaches();
+        global.showToast('success', '公開設定を保存しました');
+      } catch (_) {
+        if (!current()) return;
         global.showToast('error', '公開設定の保存を確認できません。再取得してください。');
-        if (typeof global.syncMaintenanceHistoryForVin === 'function') {
-          try { await global.syncMaintenanceHistoryForVin(vin); } catch (eSync) { /* ignore */ }
-        }
-        await ringRefreshLogVisibilityFromCache_(log, vin);
-        var failState = ringHistoryVisibilityUiState_(log);
-        el.checked = failState.checked;
-        if (typeof onUpdated === 'function') onUpdated(log);
-        return;
-      } finally { el.disabled = false; }
-      if (saved && vis === 'private' && typeof OP.purgeSensitiveCaches === 'function') OP.purgeSensitiveCaches();
-      if (saved && typeof global.syncMaintenanceHistoryForVin === 'function') {
-        try { await global.syncMaintenanceHistoryForVin(vin); } catch (eSync2) { /* ignore */ }
       }
-      if (saved) {
-        await ringRefreshLogVisibilityFromCache_(log, vin);
-        var okState = ringHistoryVisibilityUiState_(log);
-        el.checked = okState.checked;
-        if (typeof onUpdated === 'function') onUpdated(log);
+      if (typeof global.ringDetailBlockPage_ === 'function') {
+        await global.ringReloadAuthorizedDetail_(vin, log.log_id);
+      } else {
+        var sync = await global.syncMaintenanceHistoryForVin(vin);
+        if (!current()) return;
+        var fresh = await ringRefreshLogVisibilityFromCache_(log, vin, sync);
+        if (fresh && typeof onUpdated === 'function') onUpdated(fresh);
+        else global.location.reload();
       }
     });
   }
