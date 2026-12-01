@@ -328,9 +328,8 @@
       '</div></div>' +
       '<div class="ring-fleet-veh-actions">' +
       '<a href="history.html?vin=' + encodeURIComponent(car.vin) + '&amp;from=rental_fleet" class="ring-fleet-action-btn" data-fleet-nav>整備履歴</a>' +
-      '<a href="inspection_biz.html?vin=' + encodeURIComponent(car.vin) + '&amp;from=rental_fleet" class="ring-fleet-action-btn" data-fleet-nav>日常点検</a>' +
+      '<a href="daily_history.html?vin=' + encodeURIComponent(car.vin) + '&amp;from=rental_fleet" class="ring-fleet-action-btn" data-fleet-nav>日常点検履歴</a>' +
       '<button type="button" class="ring-fleet-action-btn" data-fleet-rental-history="' + fleetEscape_(car.vin) + '">貸出履歴</button>' +
-      '<a href="daily_history.html?vin=' + encodeURIComponent(car.vin) + '&amp;from=rental_fleet" class="ring-fleet-action-btn" data-fleet-nav>日常点検記録</a>' +
       '</div></article>';
   }
 

@@ -11,8 +11,8 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
-  <link rel="stylesheet" href="common.css?v=20261130-v638" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
-  <script src="app.js?v=20261130-v638" integrity="sha256-tbNZb/G42Uj5SgQYeacxGFiloiBtL/Dyxb4Xe3h89ac= sha256-FXB7qzJ/EsSMIuOAimyUp+Gt0LQomisQoBnqR6vOMWk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <link rel="stylesheet" href="common.css?v=20261201-v642r3" integrity="sha256-GtIALcw/uOQ0LP9Fk2JnuVOPMMxlng/ZDzQHQP+OI1E= sha256-JMKtCMAMJsfKQl93cVmakXrqqCbcK6OmGY/YfjGxDYU=">
+  <script src="app.js?v=20261201-v642r3" integrity="sha256-qxaXCf2ADaYZ9Q8UR6Okjbokaol9iRs3Np+0AxMuQNI= sha256-nY97MZ/OD7+HOQGmAp95eMCyzMstUWpIvjsKYJEpYKg=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
   <script src="theme.js"></script>
   <style>
     :root {
@@ -202,22 +202,21 @@
         }
       }
 
-      // 日付制限：今日の2週間前〜今日のみ選択可
-      (function() {
-        const today = new Date();
-        const offset = today.getTimezoneOffset() * 60000;
-        const localToday = new Date(today.getTime() - offset);
-        const todayStr = localToday.toISOString().split('T')[0];
-        const limitDate = new Date(localToday.getTime());
-        limitDate.setDate(limitDate.getDate() - 14);
-        const limitStr = limitDate.toISOString().split('T')[0];
-        const dateEl = document.getElementById('inDate');
-        dateEl.value = todayStr;
-        dateEl.min = limitStr;
-        dateEl.max = todayStr;
-      })();
-
       const urlParams = new URLSearchParams(window.location.search);
+      (function () {
+        var todayStr = typeof ringTodayIsoJst_ === 'function' ? ringTodayIsoJst_() : new Date().toISOString().slice(0, 10);
+        var dateEl = document.getElementById('inDate');
+        var shopOnly = typeof ringManagedShopDailyInspectionCreateOnlyToday_ === 'function' && ringManagedShopDailyInspectionCreateOnlyToday_(urlParams.get('vin'));
+        if (shopOnly) {
+          dateEl.value = dateEl.min = dateEl.max = todayStr;
+          var ud = (urlParams.get('date') || '').slice(0, 10);
+          if (ud && ud !== todayStr && urlParams.get('edit') !== 'true') location.replace('daily_history.html?vin=' + encodeURIComponent(urlParams.get('vin') || '') + (urlParams.get('from') === 'rental_fleet' ? '&from=rental_fleet' : ''));
+          dateEl.readOnly = true;
+        } else {
+          var lim = new Date(todayStr + 'T00:00:00Z'); lim.setUTCDate(lim.getUTCDate() - 14);
+          dateEl.value = todayStr; dateEl.min = lim.toISOString().split('T')[0]; dateEl.max = todayStr;
+        }
+      })();
       const targetVin = urlParams.get('vin');
       if (targetVin) {
         const vinInput = document.getElementById('inVin');
@@ -339,9 +338,7 @@
         return;
       }
 
-      const today = new Date();
-      const offset = today.getTimezoneOffset() * 60000;
-      const todayStr = new Date(today.getTime() - offset).toISOString().split('T')[0];
+      const todayStr = typeof ringTodayIsoJst_ === 'function' ? ringTodayIsoJst_() : new Date().toISOString().slice(0, 10);
       const recDate = String(rec.date || '').substring(0, 10);
       if (recDate !== todayStr) {
         if (typeof showToast === 'function') showToast('error', '本日の記録のみ修正できます。');
@@ -447,11 +444,16 @@
         const isEdit = !!window.__ringInspectionEditMode;
         const generatedLogId = isEdit && window.__ringInspectionEditLogId
           ? window.__ringInspectionEditLogId
-          : ("LOG_" + Date.now());
+          : ringGenerateMaintenanceLogId_();
         const mileageRaw = document.getElementById('inMileage').value.trim();
         const mileage = mileageRaw ? parseInt(mileageRaw, 10) : null;
         const date = document.getElementById('inDate').value;
         const createdAt = isEdit ? undefined : new Date().toISOString();
+        if (!isEdit && !ringShopInspectionDateIsValid_(vin, date)) {
+          showToast('error', ringManagedShopDailyInspectionCreateOnlyToday_(vin)
+            ? '本日の日付で入力し直してください。' : '点検日は本日から14日前までです。');
+          return;
+        }
         if (!inspectionFormIsCurrent()) return;
         const ownerKey = ringLocalInspectionOwnerKey_();
         if (!ownerKey) { showToast('error', 'ログイン状態を確認してください。'); return; }
@@ -508,9 +510,12 @@
             : 'この車両はサーバーに登録されていないため、点検を保存できませんでした。車両一覧を確認してください。'));
           return;
         }
-        const dest = isEdit
-          ? ('daily_history.html?vin=' + encodeURIComponent(vin))
-          : (typeof ringManagedVehicleListUrl_ === 'function' ? ringManagedVehicleListUrl_(vin) : 'vehicles.html');
+        var fp = new URLSearchParams(location.search).get('from') || '';
+        const dest = (isEdit || fp === 'daily_history') ? 'daily_history.html?vin=' + encodeURIComponent(vin) + ((fp === 'rental_fleet' || (typeof ringCameFromFleet_ === 'function' && ringCameFromFleet_(vin))) ? '&from=rental_fleet' : '') : (typeof ringManagedVehicleListUrl_ === 'function' ? ringManagedVehicleListUrl_(vin) : 'vehicles.html');
+        if (gasResult.error === 'INSPECTION_DATE_REVIEW_REQUIRED') {
+          showToast('warning', ringGasPermanentErrorMessage_(gasResult.error));
+          return;
+        }
         const variant = gasResult.queued ? 'queued' : 'success';
         const okMsg = isEdit ? '変更しました' : '日常点検を登録しました';
         if (typeof showRingSavedSplash === 'function') {

@@ -11,8 +11,8 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
-  <link rel="stylesheet" href="common.css?v=20261130-v638" integrity="sha256-EXwjSgVGXvhNpoJgmEIbhsR2XpjKmoJ14gGGvvD8mMU= sha256-LQfH4hnXSXXlwqRSARoFKqMnfVhyc8j6A3AlhcI/GHw=">
-  <script src="app.js?v=20261130-v638" integrity="sha256-tbNZb/G42Uj5SgQYeacxGFiloiBtL/Dyxb4Xe3h89ac= sha256-FXB7qzJ/EsSMIuOAimyUp+Gt0LQomisQoBnqR6vOMWk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <link rel="stylesheet" href="common.css?v=20261201-v642r3" integrity="sha256-GtIALcw/uOQ0LP9Fk2JnuVOPMMxlng/ZDzQHQP+OI1E= sha256-JMKtCMAMJsfKQl93cVmakXrqqCbcK6OmGY/YfjGxDYU=">
+  <script src="app.js?v=20261201-v642r3" integrity="sha256-qxaXCf2ADaYZ9Q8UR6Okjbokaol9iRs3Np+0AxMuQNI= sha256-nY97MZ/OD7+HOQGmAp95eMCyzMstUWpIvjsKYJEpYKg=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
   <script src="theme.js"></script>
   <style>
     .car-vin  { font-size: 12px; color: var(--muted); font-weight: 800; line-height: 17px; }
@@ -153,6 +153,10 @@
 
     .print-bar { display: flex; justify-content: flex-end; margin: 12px 0; }
     .btn-print { padding: 0 18px; min-height: var(--tap-min); border-radius: 999px; background: var(--paper); border: 2px solid var(--accent); color: var(--accent); font-size: 14px; font-weight: 800; cursor: pointer; }
+    .daily-entry-cta { margin: 0 0 12px; }
+    .btn-today-insp { display: flex; align-items: center; justify-content: center; width: 100%; min-height: var(--tap-min); padding: 12px 16px; border-radius: 14px; background: var(--accent); color: #fff; font-size: 15px; font-weight: 900; text-decoration: none; cursor: pointer; box-sizing: border-box; }
+    .cal-cell.cal-cell--clickable { cursor: pointer; }
+    .cal-cell.cal-cell--future .cal-day { opacity: 0.45; }
 
     @media print {
       .header, .ctrl-row, .print-bar, .modal-overlay, .popup-overlay, .edit-btn { display: none !important; }
@@ -170,6 +174,7 @@
       <div class="car-vin" id="dispVin">VIN: 読込中...</div>
       <h2 class="car-name" id="dispName">車両名読込中...</h2>
     </div>
+    <div class="daily-entry-cta" id="dailyEntryCta" hidden><a href="#" id="btnTodayInspection" class="btn-today-insp">＋ 本日の日常点検を入力する</a></div>
 
     <div class="ctrl-row">
       <select id="selYear" class="sel-ym sel-year" onchange="onYMChange()"></select>
@@ -264,26 +269,34 @@
       return null;
     }
 
-    /** 記録の点検日を YYYY-MM-DD（ローカル）に正規化 */
+    /** 日付セルの YYYY-MM-DD は JST の暦日。時刻付きの場合だけ JST に変換。 */
     function ringDailyHistoryDateIso_(item) {
-      var raw = item && (item.date || item.createdAt);
-      if (!raw) return '';
-      var s = String(raw).trim();
-      var m = s.match(/^(\d{4}-\d{2}-\d{2})/);
-      if (m) return m[1];
-      var d = new Date(s);
-      if (isNaN(d.getTime())) return '';
-      var offset = d.getTimezoneOffset() * 60000;
-      return new Date(d.getTime() - offset).toISOString().split('T')[0];
+      const value = String(item?.date || item?.createdAt || '').trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+      const date = new Date(value);
+      return value && !isNaN(date.getTime()) ? ringFormatDateToYmdJst_(date) : '';
     }
 
     function ringTodayIsoLocal_() {
-      var today = new Date();
-      var offset = today.getTimezoneOffset() * 60000;
-      return new Date(today.getTime() - offset).toISOString().split('T')[0];
+      return (typeof ringTodayIsoJst_ === 'function') ? ringTodayIsoJst_() : (function () {
+        var t = new Date(), o = t.getTimezoneOffset() * 60000;
+        return new Date(t.getTime() - o).toISOString().split('T')[0];
+      })();
+    }
+    function ringDailyHistFleetSuffix_() { return (typeof ringCameFromFleet_ === 'function' && ringCameFromFleet_(currentVin)) ? '&from=rental_fleet' : ''; }
+    function ringDailyHistoryShopInputEnabled_() { var p = getCurrentProfile() || profile; return p && p.shopId && ['master','staff','inspector'].indexOf(p.role) >= 0; }
+    function ringCalDayIso_(y, m0, day) { return y + '-' + String(m0 + 1).padStart(2,'0') + '-' + String(day).padStart(2,'0'); }
+    function goTodayInspectionInput() { if (!ringDailyHistoryShopInputEnabled_()) return; location.href = 'inspection_biz.html?vin=' + encodeURIComponent(currentVin) + '&date=' + encodeURIComponent(ringTodayIsoLocal_()) + '&from=daily_history' + ringDailyHistFleetSuffix_(); }
+    function ringDailyHistoryDetailUrl_(logId) { return 'daily_history_detail.html?logId=' + encodeURIComponent(logId) + '&vin=' + encodeURIComponent(currentVin) + ringDailyHistFleetSuffix_(); }
+    function ringDailyHistoryOnCalDay_(day, items) {
+      var iso = ringCalDayIso_(curYear, curMonth, day), ti = ringTodayIsoLocal_(); items = items || [];
+      if (iso > ti) { showToast && showToast('warning', '未来の日付は入力できません。'); return; }
+      if (iso < ti) { if (!items.length) { showToast && showToast('info', 'この日の点検記録はありません。'); return; } var it = items[0], g = checkAllGood(it); if (g) location.href = ringDailyHistoryDetailUrl_(it.log_id); else showPopup(it, day); return; }
+      if (!items.length) { goTodayInspectionInput(); return; }
+      it = items[0]; g = checkAllGood(it); if (g) location.href = ringDailyHistoryDetailUrl_(it.log_id); else showPopup(it, day);
     }
 
-    function isInspectionEditableToday_(item) {
+  function isInspectionEditableToday_(item) {
       const profile = getCurrentProfile();
       return !!profile?.shopId && ['master','staff','inspector'].includes(profile.role) && ringDailyHistoryDateIso_(item) === ringTodayIsoLocal_();
     }
@@ -298,7 +311,7 @@
       var dateIso = ringDailyHistoryDateIso_(item);
       location.href = 'inspection_biz.html?vin=' + encodeURIComponent(currentVin) +
         '&date=' + encodeURIComponent(dateIso) +
-        '&edit=true&logId=' + encodeURIComponent(logId);
+        '&edit=true&logId=' + encodeURIComponent(logId) + ringDailyHistFleetSuffix_();
     }
 
     // 点検項目定義
@@ -349,6 +362,8 @@
         const car = ringDailyHistoryResolveOwnVehicle_(vehicles, currentVin);
         document.getElementById('dispName').textContent = car ? (car.model || car.nickname || "名称未設定") : "車両名未設定";
         await fetchLocalHistory();
+        if (new URLSearchParams(location.search).get('from') === 'rental_fleet' && typeof ringNoteFleetBackOriginForVin_ === 'function') ringNoteFleetBackOriginForVin_(currentVin);
+        var cta = document.getElementById('dailyEntryCta'); if (cta && ringDailyHistoryShopInputEnabled_()) { cta.hidden = false; var b = document.getElementById('btnTodayInspection'); if (b) b.onclick = function (e) { e && e.preventDefault(); goTodayInspectionInput(); }; }
         hideLoading();
       })();
     });
@@ -359,9 +374,9 @@
       if (!ringRequestContextIsCurrent_(context)) return;
       fetchedData = rows;
 
-      const now = new Date();
-      curYear  = now.getFullYear();
-      curMonth = now.getMonth();
+      const [year, month] = ringTodayIsoLocal_().split('-').map(Number);
+      curYear = year;
+      curMonth = month - 1;
 
       buildYMSelectors();
       render();
@@ -369,8 +384,7 @@
 
     function buildYMSelectors() {
       const years = [...new Set(fetchedData.map(item => {
-        const d = new Date(item.date || item.createdAt);
-        return isNaN(d) ? null : d.getFullYear();
+        return Number(ringDailyHistoryDateIso_(item).slice(0, 4));
       }).filter(Boolean))];
       if (!years.includes(curYear)) years.push(curYear);
       years.sort((a, b) => b - a);
@@ -436,14 +450,13 @@
 
       const firstDay = new Date(curYear, curMonth, 1).getDay(); // 0=Sun
       const daysInMonth = new Date(curYear, curMonth + 1, 0).getDate();
-      const today = new Date();
+      const todayIso = ringTodayIsoLocal_();
 
       // 月内データをdayごとにまとめる
       const dayMap = {};
       fetchedData.forEach(item => {
-        const d = new Date(item.date || item.createdAt);
-        if (d.getFullYear() === curYear && d.getMonth() === curMonth) {
-          const day = d.getDate();
+        const [year, month, day] = ringDailyHistoryDateIso_(item).split('-').map(Number);
+        if (year === curYear && month === curMonth + 1 && day) {
           if (!dayMap[day]) dayMap[day] = [];
           dayMap[day].push(item);
         }
@@ -459,8 +472,11 @@
       for (let day = 1; day <= daysInMonth; day++) {
         const cell = document.createElement('div');
         cell.className = 'cal-cell';
-        const isToday = today.getFullYear() === curYear && today.getMonth() === curMonth && today.getDate() === day;
+        const dayIso = ringCalDayIso_(curYear, curMonth, day);
+        const isToday = dayIso === todayIso;
         if (isToday) cell.classList.add('today');
+        if (dayIso > todayIso) cell.classList.add('cal-cell--future');
+        if (dayIso <= todayIso) cell.classList.add('cal-cell--clickable');
 
         const dayEl = document.createElement('div');
         dayEl.className = 'cal-day';
@@ -473,14 +489,20 @@
           const item = items[0];
           const good = checkAllGood(item);
 
-          if (good !== null) {
+          if (good === null) {
+            const mark = document.createElement('div');
+            mark.className = 'mark';
+            mark.textContent = '記録あり';
+            mark.title = '点検結果の詳細は未記録';
+            cell.appendChild(mark);
+          } else {
             const mark = document.createElement('div');
             mark.className = `mark ${good ? 'good' : 'bad'}`;
             mark.textContent = good ? '○' : '×';
 
             if (good) {
               mark.onclick = () => {
-                location.href = `daily_history_detail.html?logId=${encodeURIComponent(item.log_id)}&vin=${encodeURIComponent(currentVin)}`;
+                location.href = ringDailyHistoryDetailUrl_(item.log_id);
               };
             } else {
               mark.onclick = () => showPopup(item, day);
@@ -495,7 +517,7 @@
             cell.appendChild(dot);
           }
         }
-
+        cell.addEventListener('click', function () { ringDailyHistoryOnCalDay_(day, items); });
         grid.appendChild(cell);
       }
     }
@@ -504,9 +526,9 @@
     function renderList() {
       const area = document.getElementById('listArea');
       const monthData = fetchedData.filter(item => {
-        const d = new Date(item.date || item.createdAt);
-        return d.getFullYear() === curYear && d.getMonth() === curMonth;
-      }).sort((a, b) => new Date(b.date || b.createdAt) - new Date(a.date || a.createdAt));
+        const [year, month] = ringDailyHistoryDateIso_(item).split('-').map(Number);
+        return year === curYear && month === curMonth + 1;
+      }).sort((a, b) => ringDailyHistoryDateIso_(b).localeCompare(ringDailyHistoryDateIso_(a)));
 
       if (monthData.length === 0) {
         area.innerHTML = `<div style="padding:16px;text-align:center;font-weight:800;color:var(--muted);">この月の点検記録はありません</div>`;
@@ -517,13 +539,13 @@
         const good = checkAllGood(item);
         const markCls = good === null ? '' : (good ? 'good' : 'bad');
         const markTxt = good === null ? '－' : (good ? '○' : '×');
-        const memo = item.memo || '異常なし';
+        const memo = item.memo || (good === null ? '点検結果の詳細は未記録' : good ? '異常なし' : '確認事項あり');
         const editBtn = isInspectionEditableToday_(item)
           ? `<button type="button" class="edit-btn" data-log-id="${escapeHtml(item.log_id)}" onclick="openEditInspection(this.dataset.logId, event)">修正</button>`
           : '';
         return `
           <div class="list-row-wrap">
-            <a href="daily_history_detail.html?logId=${encodeURIComponent(item.log_id)}&vin=${encodeURIComponent(currentVin)}" class="list-row">
+            <a href="${ringDailyHistoryDetailUrl_(item.log_id)}" class="list-row">
               <span class="list-mark ${markCls}">${markTxt}</span>
               <span class="list-date">${escapeHtml(item.date || '日付不明')}</span>
               <span class="list-memo">${escapeHtml(memo)}</span>
@@ -552,7 +574,7 @@
       }
 
       document.getElementById('popupDetailBtn').onclick = () => {
-        location.href = `daily_history_detail.html?logId=${encodeURIComponent(item.log_id)}&vin=${encodeURIComponent(currentVin)}`;
+        location.href = ringDailyHistoryDetailUrl_(item.log_id);
       };
 
       document.getElementById('popupOverlay').classList.add('open');
@@ -569,15 +591,15 @@
     function closePrintModal() { document.getElementById('printModal').classList.remove('open'); }
 
     function filterByPeriod(data, period) {
-      const now = new Date();
+      const start = new Date(ringTodayIsoLocal_() + 'T00:00:00Z');
+      if (period === '1week') start.setUTCDate(start.getUTCDate() - 7);
+      if (period === '1month') start.setUTCMonth(start.getUTCMonth() - 1);
+      if (period === '6month') start.setUTCMonth(start.getUTCMonth() - 6);
+      const earliest = start.toISOString().slice(0, 10);
       return data.filter(item => {
-        const d = new Date(item.date || item.createdAt);
-        if (isNaN(d)) return false;
-        if (period === '1week')  { const t = new Date(now); t.setDate(t.getDate() - 7);   return d >= t; }
-        if (period === '1month') { const t = new Date(now); t.setMonth(t.getMonth() - 1); return d >= t; }
-        if (period === '6month') { const t = new Date(now); t.setMonth(t.getMonth() - 6); return d >= t; }
-        if (period.startsWith('year_')) return d.getFullYear() === parseInt(period.replace('year_', ''));
-        return true;
+        const date = ringDailyHistoryDateIso_(item);
+        if (period.startsWith('year_')) return date.slice(0, 4) === period.slice(5);
+        return !!date && date >= earliest;
       });
     }
 
@@ -631,7 +653,8 @@
         const good = checkAllGood(item);
         const mark = good === null ? '－' : (good
           ? '<span class="good">○</span>' : '<span class="bad">×</span>');
-        return `<tr><td>${escapeHtml(item.date || '不明')}</td><td>${mark}</td><td>${escapeHtml(item.memo || '異常なし')}</td></tr>`;
+        const summary = item.memo || (good === null ? '点検結果の詳細は未記録' : good ? '異常なし' : '確認事項あり');
+        return `<tr><td>${escapeHtml(ringDailyHistoryDateIso_(item) || '不明')}</td><td>${mark}</td><td>${escapeHtml(summary)}</td></tr>`;
       }).join('');
       return `<h1>日常点検一覧 — ${escapeHtml(carLabel)}</h1>
         <div class="sub">対象期間：${escapeHtml(periodLabel)}　／　全 ${data.length} 件</div>

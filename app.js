@@ -144,6 +144,93 @@ const RING_ACTIVE_ACCOUNT = 'ring_active_account';
 const RING_AUTH_OFFLINE_GRACE_MS = 1000 * 60 * 60 * 24;
 /** GAS 失敗時の再送キュー（C-01） */
 const DB_RETRY_QUEUE = "ring_retry_queue_v1";
+const RING_RETRY_ACTIVE_KEY = 'ring_retry_queue_v640';
+const RING_RETRY_INBOX_PREFIX = 'ring_retry_queue_inbox_v640:';
+let ringRetryQueueTransaction_ = null;
+
+function ringRetryQueueInbox_() {
+    const entries = [];
+    for (const key of Object.keys(localStorage)) {
+        if (!key.startsWith(RING_RETRY_INBOX_PREFIX)) continue;
+        const item = safeJsonParse(localStorage.getItem(key), null);
+        if (item && item.queueItemId) entries.push({key, item});
+    }
+    return entries;
+}
+
+function ringRetryQueueMergeInbox_(rows, inbox) {
+    if (!Array.isArray(rows)) throw new Error('QUEUE_STORAGE_INVALID');
+    const ids = new Set(rows.filter(Boolean).map(ringResolveQueueItemId_));
+    for (const {item} of inbox) {
+        if (ids.has(item.queueItemId)) continue;
+        rows.push(item);
+        ids.add(item.queueItemId);
+    }
+    return rows;
+}
+
+function ringRetryQueueRead_() {
+    if (ringRetryQueueTransaction_) return ringRetryQueueTransaction_.rows;
+    // Read inbox first. A concurrent promotion may remove an entry only after
+    // storing it in the active queue. Neither source is ever rewritten here.
+    const inbox = ringRetryQueueInbox_();
+    const active = safeJsonParse(localStorage.getItem(RING_RETRY_ACTIVE_KEY), null);
+    const rows = active ? active.rows : safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
+    return ringRetryQueueMergeInbox_(rows, inbox);
+}
+
+function ringRetryQueueWrite_(rows) {
+    if (!ringRetryQueueTransaction_) throw new Error('QUEUE_LOCK_REQUIRED');
+    const next = Object.assign({}, ringRetryQueueTransaction_, {rows});
+    localStorage.setItem(RING_RETRY_ACTIVE_KEY, JSON.stringify(next));
+    ringRetryQueueTransaction_ = next;
+}
+
+function ringRetryQueueAppend_(item) {
+    // A new key per item is safe even without Web Locks. If storage fails, the
+    // caller gets an error before reporting a successful offline save.
+    try {
+        localStorage.setItem(RING_RETRY_INBOX_PREFIX + item.queueItemId, JSON.stringify(item));
+    } catch (error) {
+        if (typeof showToast === 'function') showToast('error', '端末に未送信データを保存できません。空き容量を確認してください。');
+        throw error;
+    }
+}
+
+function ringWithRetryQueueWrite_(change, fallback) {
+    if (!navigator.locks?.request) return Promise.resolve(fallback?.());
+    return navigator.locks.request('ring-retry-queue-write-v640', () => {
+        const inbox = ringRetryQueueInbox_();
+        const legacy = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
+        const active = safeJsonParse(localStorage.getItem(RING_RETRY_ACTIVE_KEY), null);
+        const seen = new Set(active?.legacyVersions || []);
+        const rows = active ? active.rows : legacy.slice();
+        let changed = !active || inbox.length > 0;
+        for (const item of legacy) {
+            if (!item) continue;
+            const version = ringFleetCacheDigest_(JSON.stringify(item));
+            if (seen.has(version)) continue;
+            seen.add(version);
+            changed = true;
+            if (!active) continue;
+            // A page still running the previous app may have written this entry.
+            // The old tab may also have sent it, so preserve it for review.
+            const late = Object.assign({}, item, {queueItemId:'legacy-review-' + version});
+            ringRetryQueueMarkBlocked_(late, 'RETRY_LEGACY_REVIEW_REQUIRED', 'review');
+            rows.push(late);
+        }
+        ringRetryQueueTransaction_ = {rows, legacyVersions:Array.from(seen)};
+        try {
+            if (changed) {
+                ringRetryQueueWrite_(ringRetryQueueMergeInbox_(rows, inbox));
+                for (const entry of inbox) localStorage.removeItem(entry.key);
+            }
+            return change();
+        } finally {
+            ringRetryQueueTransaction_ = null;
+        }
+    });
+}
 
 /** RinG Auto 公式LINE 友だち追加URL */
 const RING_LINE_OFFICIAL_URL = (typeof window !== 'undefined' && window.__RING_LINE_OFFICIAL_URL__)
@@ -277,15 +364,14 @@ function readLogsArray() {
 
 /** C-01: 現在アカウントで再送対象となるキュー件数（ホーム・未送信バナー表示用。キュー全体の長さではない） */
 function getPendingRetryCount() {
-    const q = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
-    if (!Array.isArray(q) || !q.length) return 0;
     var profile = typeof getCurrentProfile === 'function' ? getCurrentProfile() : null;
     if (!profile) return 0;
-    if (typeof ringRetryQueueItemMayFlush_ !== 'function') return 0;
+    const q = ringRetryQueueRead_();
+    if (!Array.isArray(q) || !q.length) return 0;
+    if (typeof ringRetryQueueItemCountsAsPending_ !== 'function') return 0;
     var n = 0;
     for (var i = 0; i < q.length; i++) {
-        if (q[i] && q[i].blockedKind) continue;
-        if (ringRetryQueueItemMayFlush_(q[i], profile)) n++;
+        if (ringRetryQueueItemCountsAsPending_(q[i], profile)) n++;
     }
     return n;
 }
@@ -1059,7 +1145,7 @@ function ringWithdrawalEligibleProfile_(profile) {
         profile.shopType === 'user' && !ringIsDemoGasOffline_());
 }
 
-function ringClearWithdrawnAccount_(userId) {
+async function ringClearWithdrawnAccount_(userId) {
     userId = String(userId);
     function matches(row, fields) {
         return row && !row.shopId && fields.some(function (field) { return String(row[field] || '') === userId; });
@@ -1075,13 +1161,11 @@ function ringClearWithdrawnAccount_(userId) {
     [DB_INSPECTIONS, 'nappy_inspections_v1'].forEach(function (key) {
         filterStorage(key, function (row) { return matches(row, ['userId', 'staffId']); });
     });
-    var removedItems = [];
-    filterStorage(DB_RETRY_QUEUE, function (item) {
-        if (!item || item.queueOwnerShopId || String(item.queueOwnerUserId || '') !== userId) return false;
-        removedItems.push(item);
-        return true;
+    await ringWithRetryQueueWrite_(() => {
+        const matchesQueueOwner = item => item && !item.queueOwnerShopId && String(item.queueOwnerUserId || '') === userId;
+        ringRetryQueueWrite_(ringRetryQueueRead_().filter(item => !matchesQueueOwner(item)));
+        filterStorage(DB_RETRY_QUEUE, matchesQueueOwner);
     });
-    if (removedItems.length) ringVoidRetryQueueItems_(removedItems);
     localStorage.removeItem('nappy_fav_shops_v2:' + encodeURIComponent(GAS_URL) + ':' + encodeURIComponent(userId));
 
     var active = safeJsonParse(localStorage.getItem(DB_CURRENT_USER), null);
@@ -3151,29 +3235,11 @@ function ringLoadRetryQueueTombstones_() {
     return safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE_TOMBSTONES), {});
 }
 
-function ringPersistRetryQueueTombstone_(itemId) {
-    if (!itemId) return;
-    var map = ringLoadRetryQueueTombstones_();
-    map[String(itemId)] = Date.now();
-    localStorage.setItem(DB_RETRY_QUEUE_TOMBSTONES, JSON.stringify(map));
-}
-
 function ringIsRetryQueueItemTombstoned_(itemId) {
     if (!itemId) return false;
     if (__ringRetryFlushVoidItemIds && __ringRetryFlushVoidItemIds[String(itemId)]) return true;
     var map = ringLoadRetryQueueTombstones_();
     return !!map[String(itemId)];
-}
-
-function ringVoidRetryQueueItems_(items) {
-    if (!items || !items.length) return;
-    if (!__ringRetryFlushVoidItemIds) __ringRetryFlushVoidItemIds = {};
-    for (var vi = 0; vi < items.length; vi++) {
-        var id = ringResolveQueueItemId_(items[vi]);
-        if (!id) continue;
-        __ringRetryFlushVoidItemIds[id] = true;
-        ringPersistRetryQueueTombstone_(id);
-    }
 }
 
 function ringRetryQueuePushOrKeep_(remaining, item) {
@@ -3224,7 +3290,7 @@ function ringIsGasVehicleConflictError_(msg) {
 
 /** 同じ内容を何度送っても結果が変わらない GAS エラー（自動再送しない） */
 function ringIsGasPermanentRetryError_(msg) {
-    return /LOG_CREATE_ROLE_DENIED|LOG_ID_CONFLICT|DAILY_INSPECTION_LOG_ID_CONFLICT|LOG_ACCESS_DENIED|LOG_EDIT_ROLE_DENIED|LOG_LOCK_EXPIRED|LOG_DATE_REQUIRED|LOG_DATE_OUT_OF_RANGE|LOG_ID_REQUIRED|VIN_MISMATCH|VIN_REQUIRED|INSPECTION_DATE_REQUIRED|INSPECTION_ROLE_DENIED|INSPECTION_EDIT_TODAY_ONLY/.test(String(msg || ''));
+    return /LOG_CREATE_ROLE_DENIED|LOG_ID_CONFLICT|DAILY_INSPECTION_LOG_ID_CONFLICT|LOG_ACCESS_DENIED|LOG_EDIT_ROLE_DENIED|LOG_LOCK_EXPIRED|LOG_DATE_REQUIRED|LOG_DATE_OUT_OF_RANGE|LOG_ID_REQUIRED|VIN_MISMATCH|VIN_REQUIRED|INSPECTION_DATE_REQUIRED|INSPECTION_ROLE_DENIED|INSPECTION_EDIT_TODAY_ONLY|AUTH_REQUIRED|MANAGED_VEHICLE_EDIT_DENIED/.test(String(msg || ''));
 }
 
 /** 端末に未送信の車両登録・更新が残っている（VEHICLE_NOT_REGISTERED が一時的な可能性） */
@@ -3232,10 +3298,10 @@ function ringVehicleOwnerHasQueuedVehicleWrite_(vin, profile) {
     var vinNorm = _normalize(vin);
     if (!vinNorm) return false;
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var q = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
+    var q = ringRetryQueueRead_();
     if (!Array.isArray(q)) return false;
     return q.some(function (item) {
-        if (!item || (item.action !== 'vehicle' && item.action !== 'update_vehicle')) return false;
+        if (!item || item.cancelledAt || (item.action !== 'vehicle' && item.action !== 'update_vehicle')) return false;
         if (item.payload && item.payload.nicknameOnly) return false;
         if (_normalize(item.payload && item.payload.vin) !== vinNorm) return false;
         return !profile || typeof ringRetryQueueItemMayFlush_ !== 'function' ||
@@ -3279,9 +3345,165 @@ function ringRetryQueueItemIsBlocked_(item) {
     return !!(item && item.blockedKind);
 }
 
+/** 日本時間の本日（YYYY-MM-DD）。日常点検の当日判定に用いる */
+function ringTodayIsoJst_() {
+    try {
+        return new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit'
+        }).format(new Date());
+    } catch (eJstFmt) {
+        var t = new Date();
+        var offset = t.getTimezoneOffset() * 60000;
+        return new Date(t.getTime() - offset).toISOString().split('T')[0];
+    }
+}
+
+/** Fleet 車両と工場以外の店舗の新規点検は JST 当日のみ。GAS は車両台帳を別途照合する。 */
+function ringManagedShopDailyInspectionCreateOnlyToday_(vin) {
+    var p = typeof getCurrentProfile === 'function' ? getCurrentProfile() : null;
+    if (!p?.shopId) return false;
+    const car = ringFindLocalVehicleByOwner_(vin, p);
+    return p.shopType !== 'factory' || ringIsFleetVehicleCategory_(car?.vehicleCategory);
+}
+
+function ringShopInspectionDateIsValid_(vin, date) {
+    const today = ringTodayIsoJst_();
+    if (ringManagedShopDailyInspectionCreateOnlyToday_(vin)) return date === today;
+    const start = new Date(today + 'T00:00:00Z');
+    start.setUTCDate(start.getUTCDate() - 14);
+    return /^\d{4}-\d{2}-\d{2}$/.test(date) && date >= start.toISOString().slice(0, 10) && date <= today;
+}
+
+function ringRegistrationDenialCode_(code) {
+    return /^(OWNER_CLAIM_REQUIRED|VEHICLE_ACCESS_DENIED|MANAGED_VEHICLE_EDIT_DENIED|VEHICLE_IN_TRASH|LIMIT_REACHED|OWNER_CHANGED|CLAIM_TOKEN_[A-Z_]+)$/.test(String(code || ''));
+}
+
+function ringRetryQueueItemIsRegistrationSuppressed_(item) {
+    return item?.action === 'vehicle' && ringRegistrationDenialCode_(item.serverRegistrationDenial);
+}
+
+function ringRetryQueueLegacyRegistrationNeedsReview_(item) {
+    return item?.action === 'vehicle' && !ringRetryQueueItemIsRegistrationSuppressed_(item) &&
+        (item.registrationDenied === true ||
+         (item.blockedKind === 'permanent' && ringRegistrationDenialCode_(item.blockedError)));
+}
+
+function ringRetryQueueItemCanRelease_(item) {
+    return !!item?.blockedKind && !item.cancelledAt && !item.correctionPending && !ringRetryQueueItemIsRegistrationSuppressed_(item) &&
+        !ringRetryQueueLegacyRegistrationNeedsReview_(item) &&
+        !['INSPECTION_DATE_REVIEW_REQUIRED','DUPLICATE_NOT_SELECTED','DUPLICATE_CHOICE_REQUIRED'].includes(item.blockedError) &&
+        ['review','retry'].includes(item.blockedKind);
+}
+
+function ringIsPriorDayInspectionHold_(item) {
+    return item?.action === 'save_inspection' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(item.payload?.date || '') && item.payload.date < ringTodayIsoJst_() &&
+        ['INSPECTION_DATE_REVIEW_REQUIRED','LOG_DATE_OUT_OF_RANGE'].includes(item.blockedError);
+}
+
+function ringRetryDuplicateGroups_(queue, profile) {
+    // Only compare records with the same principal and operation type. A shared
+    // VIN/date alone says nothing about whether two jobs were the same job.
+    const keys = new Map();
+    const groups = new Map();
+    for (const item of queue) {
+        if (item.cancelledAt || item.correctionPending || !ringRetryQueueItemMayFlush_(item, profile) || ringRetryQueueItemIsRegistrationSuppressed_(item) ||
+            ringRetryQueueLegacyRegistrationNeedsReview_(item) || item.blockedError === 'DUPLICATE_NOT_SELECTED') continue;
+        const p = item.payload;
+        if (!p || !['log','save_inspection','vehicle','update_vehicle','update_daily_inspection','update_log','correct_log'].includes(item.action)) continue;
+        const scope = JSON.stringify([item.action,item.queueOwnerMode,item.queueOwnerUserId,item.queueOwnerShopId,item.dailyStaffId,_normalize(p.vin)]);
+        const id = String(p.log_id || p.clientRequestId || '');
+        const content = JSON.stringify(p, (key,value) => ['log_id','logId','clientRequestId','ownerResend'].includes(key) ? undefined : value);
+        const related = [];
+        if (id && !['update_daily_inspection','update_log'].includes(item.action)) related.push('operation:' + id);
+        if (p.createdAt && id && ['log','save_inspection'].includes(item.action)) {
+            related.push('input:' + ringFleetCacheDigest_(content));
+        }
+        let group = {items:new Set([item]), edges:[]};
+        for (const relation of related) {
+            const key = scope + relation;
+            const previous = keys.get(key);
+            group.edges.push(key);
+            if (!previous || previous === group) continue;
+            for (const other of previous.items) group.items.add(other);
+            group.edges.push(...previous.edges);
+        }
+        for (const key of group.edges) keys.set(key,group);
+    }
+    for (const group of new Set(keys.values())) {
+        const items = [...group.items];
+        if (items.length < 2 || new Set(items.map(item => JSON.stringify(item.payload))).size < 2) continue;
+        for (const item of items) groups.set(ringResolveQueueItemId_(item),items);
+    }
+    return groups;
+}
+
+function ringRetryQueueCanSelect_(item, group) {
+    if (!item || item.cancelledAt || item.correctionPending || ringRetryQueueItemIsRegistrationSuppressed_(item) ||
+        ringRetryQueueLegacyRegistrationNeedsReview_(item) || item.blockedError === 'DUPLICATE_NOT_SELECTED') return false;
+    // A conflict with a record already on the server needs the existing
+    // conflict recovery path. Selecting a row cannot override it.
+    if (/(?:_ID_CONFLICT|VEHICLE_CONFLICT|ROLE_DENIED|ACCESS_DENIED)/.test(item.blockedError || '') ||
+        item.blockedKind === 'permanent') return false;
+    if (group?.some(candidate => candidate.duplicateChoiceId && candidate.duplicateChoiceId !== ringResolveQueueItemId_(item))) return false;
+    return Boolean(group) || ringRetryQueueItemCanRelease_(item);
+}
+
+function ringRetryGroupVersion_(items) {
+    return JSON.stringify((items || []).map(item => ringFleetCacheDigest_(ringRetrySelectionVersion_(item))).sort());
+}
+
+function ringRetrySelectionVersion_(item) {
+    if (!item) return '';
+    return JSON.stringify([ringResolveQueueItemId_(item), item.action, item.payload, item.queueOwnerMode,
+        item.queueOwnerUserId, item.queueOwnerShopId, item.dailyStaffId, item.duplicateResolution]);
+}
+
+function ringRetryCancelAllowed_(item) {
+    if (!item || item.correctionPending || item.deliveryState === 'unknown') return false;
+    return ['unsent','rejected'].includes(item.deliveryState) || ringRetryQueueItemIsRegistrationSuppressed_(item);
+}
+
+function ringRetryCancellationRequiresServer_(item, verifiedCancel = false) {
+    if (!item || item.cancelledAt || item.correctionPending && !verifiedCancel ||
+        !['save_inspection','log'].includes(item.action)) return false;
+    const knownUnsent = ringRetryCancelAllowed_(item) || verifiedCancel && ['unsent','rejected'].includes(item.deliveryState);
+    const winnerId = item.duplicateResolution?.serverLogId;
+    return !knownUnsent || !!item.duplicateResolution && (!winnerId || winnerId === item.payload?.log_id);
+}
+
+function ringRetryRegistrationRequest_(item, verifiedCancel = false) {
+    if (!ringRetryCancellationRequiresServer_(item,verifiedCancel) || !item.payload?.vin ||
+        typeof item.payload.log_id !== 'string' || !/^[A-Za-z0-9_.:+-]{1,160}$/.test(item.payload.log_id)) return null;
+    return {kind:item.action,vin:item.payload.vin,log_id:item.payload.log_id};
+}
+
+function ringRetryCanRequestCancellation_(item) {
+    return ringRetryCancellationRequiresServer_(item) ? !!ringRetryRegistrationRequest_(item) : ringRetryCancelAllowed_(item);
+}
+
+function ringRecordRegistrationDenial_(item, code) {
+    item.serverRegistrationDenial = code;
+    ringRetryQueueMarkBlocked_(item, code, 'permanent');
+}
+
+function ringRetryQueueItemCountsAsPending_(item, profile) {
+    if (!item || !profile || item.cancelledAt || item.correctionPending) return false;
+    if (typeof ringRetryQueueItemMayFlush_ !== 'function' || !ringRetryQueueItemMayFlush_(item, profile)) return false;
+    if ((item.blockedKind && !ringIsPriorDayInspectionHold_(item)) || ringRetryQueueLegacyRegistrationNeedsReview_(item)) return false;
+    if (ringRetryQueueItemIsRegistrationSuppressed_(item, profile)) return false;
+    return true;
+}
+
 /** 利用者向けメッセージ（null = 汎用メッセージに任せる） */
 function ringGasPermanentErrorMessage_(code) {
     var c = String(code || '');
+    if (c === 'INSPECTION_DATE_REVIEW_REQUIRED') return '点検日は過去日です。入力内容を保持しています。店舗で確認してください。';
+    if (c === 'INSPECTION_SERVER_UPGRADE_REQUIRED') return '点検を送信できるサーバーに更新されるまで、この端末で内容を保持します。';
+    if (c === 'DEFERRED_SERVER_UPGRADE_REQUIRED') return '再送に対応するサーバーに更新されるまで、この端末で内容を保持します。';
+    if (c === 'DUPLICATE_CHOICE_REQUIRED') return '同じ操作の可能性がある記録です。保存する内容を選択してください。';
+    if (c === 'DUPLICATE_NOT_SELECTED') return '別の候補が保存されたため、この候補は端末に保持しています。';
+    if (c === 'RETRY_LEGACY_REVIEW_REQUIRED') return '旧画面から追加されたデータです。保存済みか確認してから再送してください。';
     if (c === 'RETRY_REVIEW_REQUIRED') return '保存状態を確認できない変更を保持しています。車両の内容を確認して再保存してください';
     if (/DAILY_INSPECTION_LOG_ID_CONFLICT/.test(c)) return '同じ記録番号の別の日常点検がサーバーにあるため保存できませんでした';
     if (/OWNER_PERIOD_CHANGED/.test(c)) return 'オーナーが交代したため送信を保留しました。入力内容は端末に残っています。';
@@ -3309,7 +3531,8 @@ function ringVehicleHasPendingServerSync_(car) {
 }
 
 function ringGenerateQueueItemId_() {
-    return 'qi-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return 'qi-' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /** 整備履歴 log_id（同一ミリ秒の衝突を避ける。再送時は既存 log_id を渡す） */
@@ -3341,29 +3564,17 @@ function ringRetryQueueItemIsForeign_(item, profile) {
 
 /** flush 完了後: 送信成功した itemId のみ除外し、同一 key の新規行も保持 */
 function ringFinalizeRetryQueueAfterFlush_(remaining, queueAtStart, completedItemIds, profile) {
-    remaining = remaining || [];
-    completedItemIds = completedItemIds || {};
-    var out = [];
-    var seen = {};
-    function pushUnique(it) {
-        if (!it) return;
-        var foreign = ringRetryQueueItemIsForeign_(it, profile);
-        var stored = foreign ? JSON.parse(JSON.stringify(it)) : it;
-        if (!foreign) {
-            ringEnsureQueueItemId_(stored, profile);
+    const snapshot = new Map(queueAtStart.filter(Boolean).map(item => [ringResolveQueueItemId_(item), item]));
+    const results = new Map(remaining.filter(Boolean).map(item => [ringResolveQueueItemId_(item), item]));
+    const out = [];
+    for (const live of ringRetryQueueRead_()) {
+        const id = ringResolveQueueItemId_(live);
+        if (!snapshot.has(id) || JSON.stringify(snapshot.get(id)) !== JSON.stringify(live)) {
+            out.push(live);
+            continue;
         }
-        var id = ringResolveQueueItemId_(stored);
-        if (completedItemIds[id]) return;
-        if (ringIsRetryQueueItemTombstoned_(id)) return;
-        if (seen[id]) return;
-        seen[id] = true;
-        out.push(stored);
+        if (!completedItemIds[id]) out.push(results.get(id) || live);
     }
-    var latest = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
-    if (Array.isArray(latest)) latest.filter(it => it && it.registrationDenied).forEach(pushUnique);
-    remaining.forEach(pushUnique);
-    if (Array.isArray(latest)) latest.forEach(pushUnique);
-    (queueAtStart || []).forEach(pushUnique);
     return out;
 }
 
@@ -3424,7 +3635,7 @@ function ringVehicleCloudUnsyncPending_(car, profile) {
     if (car.nicknamePendingCloud === true) return true;
     var vinNorm = _normalize(car.vin);
     if (!vinNorm) return false;
-    var q = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
+    var q = ringRetryQueueRead_();
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
     for (var qi = 0; qi < q.length; qi++) {
         var item = q[qi];
@@ -3738,22 +3949,15 @@ function ringApplyVehicleNicknameConflictFromGas_(vin, gasJson, profile, opts) {
     localStorage.setItem(DB_VEHICLES, JSON.stringify(list));
 }
 
-function enqueueRetryVehicleNickname_(payload, profile) {
+function enqueueRetryVehicleNickname_(payload, profile, deliveryState = 'unknown') {
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
     var scope = ringVehicleNickOwnerScope_(profile);
     var vinNorm = _normalize(payload && payload.vin);
     if (!scope || !vinNorm) {
-        enqueueRetry('update_vehicle', payload);
+        enqueueRetry('update_vehicle', payload, profile, undefined, deliveryState);
         return;
     }
-    var queue = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
     var stableKey = 'update_vehicle_nick:' + scope + ':' + vinNorm;
-    queue = queue.filter(function (item) {
-        if (item.key !== stableKey) return true;
-        if (typeof ringRetryQueueItemMayFlush_ !== 'function' || !profile) return true;
-        if (!ringRetryQueueItemMayFlush_(item, profile)) return true;
-        return false;
-    });
     var stored = JSON.parse(JSON.stringify(payload || {}));
     delete stored.action;
     var ownerMeta = ringRetryQueueResolveOwner_(profile);
@@ -3762,6 +3966,7 @@ function enqueueRetryVehicleNickname_(payload, profile) {
         queueItemId: ringGenerateQueueItemId_(),
         action: 'update_vehicle',
         payload: stored,
+        deliveryState,
         retryCount: 0,
         queuedAt: new Date().toISOString()
     };
@@ -3771,9 +3976,16 @@ function enqueueRetryVehicleNickname_(payload, profile) {
         if (ownerMeta.queueOwnerShopId) entry.queueOwnerShopId = ownerMeta.queueOwnerShopId;
         if (ownerMeta.queueOwnerUserId) entry.queueOwnerUserId = ownerMeta.queueOwnerUserId;
     }
-    queue.push(entry);
-    localStorage.setItem(DB_RETRY_QUEUE, JSON.stringify(queue));
-    try { ringRefreshPendingSyncBanner(); } catch (eR) { /* ignore */ }
+    ringRetryQueueAppend_(entry);
+    return ringWithRetryQueueWrite_(() => {
+        const rows = ringRetryQueueRead_();
+        if (rows.some(item => item?.queueItemId === entry.queueItemId)) {
+            ringRetryQueueWrite_(rows.filter(item => !item || item.key !== stableKey || item.cancelledAt || item.deliveryState === 'unknown' ||
+                item.queueItemId === entry.queueItemId || !ringRetryQueueItemMayFlush_(item, profile) ||
+                String(item.queuedAt || '') >= entry.queuedAt));
+        }
+        try { ringRefreshPendingSyncBanner(); } catch (eR) { /* ignore */ }
+    });
 }
 
 /**
@@ -3869,31 +4081,33 @@ function ringRetrySyncVehicleUpdateItem_(item, profile) {
  * 再送 payload の鮮度化のみ（所有権一致時）。
  */
 function ringReconcileVehicleRetryQueueAfterGetVehicles_(profile) {
-    profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    if (!profile) return { dropped: 0, refreshed: 0 };
-    var q = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
-    if (!Array.isArray(q) || !q.length) return { dropped: 0, refreshed: 0 };
-    var refreshed = 0;
-  var next = q.map(function (item) {
-    if (!item) return item;
-    if (typeof ringRetryQueueItemMayFlush_ === 'function' && profile &&
-        !ringRetryQueueItemMayFlush_(item, profile)) {
-      return item;
-    }
-    var nick = ringRetrySyncVehicleNicknameItem_(item, profile);
-    var base = nick.drop ? item : nick.item;
-    if (!nick.drop) {
-      var upd = ringRetrySyncVehicleUpdateItem_(base, profile);
-      base = upd.drop ? item : upd.item;
-      if (!upd.drop) refreshed++;
-      var plate = ringRetrySyncVehiclePlateSuffixItem_(base, profile);
-      base = plate.drop ? item : plate.item;
-      if (!plate.drop && plate.item !== base) refreshed++;
-    }
-    return base;
-  });
-    localStorage.setItem(DB_RETRY_QUEUE, JSON.stringify(next));
-    return { dropped: 0, refreshed: refreshed };
+    return ringWithRetryQueueWrite_(() => {
+        profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
+        if (!profile) return { dropped: 0, refreshed: 0 };
+        var q = ringRetryQueueRead_();
+        if (!Array.isArray(q) || !q.length) return { dropped: 0, refreshed: 0 };
+        var refreshed = 0;
+      var next = q.map(function (item) {
+        if (!item) return item;
+        if (typeof ringRetryQueueItemMayFlush_ === 'function' && profile &&
+            !ringRetryQueueItemMayFlush_(item, profile)) {
+          return item;
+        }
+        var nick = ringRetrySyncVehicleNicknameItem_(item, profile);
+        var base = nick.drop ? item : nick.item;
+        if (!nick.drop) {
+          var upd = ringRetrySyncVehicleUpdateItem_(base, profile);
+          base = upd.drop ? item : upd.item;
+          if (!upd.drop) refreshed++;
+          var plate = ringRetrySyncVehiclePlateSuffixItem_(base, profile);
+          base = plate.drop ? item : plate.item;
+          if (!plate.drop && plate.item !== base) refreshed++;
+        }
+        return base;
+      });
+        ringRetryQueueWrite_(next);
+        return { dropped: 0, refreshed: refreshed };
+    });
 }
 
 function ringVehicleGasResponseSyncOpts_(payload) {
@@ -4318,26 +4532,28 @@ function ringGasResponseConfirmsPlateSuffix_(gasJson) {
 
 /** 専用更新がブロックされた plate キューを、GAS対応確認後に再開 */
 function ringRetryQueueResumePlateGasBlocks_(resumeUnconfirmed, explicitRetry) {
-    if (!ringGasSupportsPlateSuffixDedicated_()) return;
-    var queue = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
-    var dirty = false;
-    for (var i = 0; i < queue.length; i++) {
-        var item = queue[i];
-        if (!item || !item.payload || !item.payload.plateSuffixOnly) continue;
-        if (!ringRetryQueueItemMayFlush_(item, getCurrentProfile())) continue;
-        if (item.blockedKind === 'conflict') continue;
-        var reason = item.blockedError || item.blockedReason;
-        if (reason === 'PLATE_GAS_UNSUPPORTED' ||
-            (resumeUnconfirmed && reason === 'PLATE_CLOUD_UNCONFIRMED' &&
-                (explicitRetry || (item.retryCount || 0) < RING_RETRY_MAX_ATTEMPTS))) {
-            delete item.blockedError;
-            delete item.blockedReason;
-            delete item.blockedKind;
-            item.retryStopped = false;
-            dirty = true;
+    return ringWithRetryQueueWrite_(() => {
+        if (!ringGasSupportsPlateSuffixDedicated_()) return;
+        var queue = ringRetryQueueRead_();
+        var dirty = false;
+        for (var i = 0; i < queue.length; i++) {
+            var item = queue[i];
+            if (!item || !item.payload || !item.payload.plateSuffixOnly) continue;
+            if (!ringRetryQueueItemMayFlush_(item, getCurrentProfile())) continue;
+            if (item.blockedKind === 'conflict') continue;
+            var reason = item.blockedError || item.blockedReason;
+            if (reason === 'PLATE_GAS_UNSUPPORTED' ||
+                (resumeUnconfirmed && reason === 'PLATE_CLOUD_UNCONFIRMED' &&
+                    (explicitRetry || (item.retryCount || 0) < RING_RETRY_MAX_ATTEMPTS))) {
+                delete item.blockedError;
+                delete item.blockedReason;
+                delete item.blockedKind;
+                item.retryStopped = false;
+                dirty = true;
+            }
         }
-    }
-    if (dirty) localStorage.setItem(DB_RETRY_QUEUE, JSON.stringify(queue));
+        if (dirty) ringRetryQueueWrite_(queue);
+    });
 }
 
 /** plateSuffixOnly フォールバック直前: 要求時と現ローカルが一致するか */
@@ -4435,7 +4651,7 @@ async function updateVehicleNicknameOnly(vin, nickname, opts) {
         ringPersistVehicleNicknameAfterGas_(vin, null, true, profile, {
             requestNicknameRev: payload.nicknameRev
         });
-        enqueueRetryVehicleNickname_(payload, profile);
+        enqueueRetryVehicleNickname_(payload, profile, ringRetryInitialDeliveryState_(err));
         return { success: false, error: msgNick, queued: true, localSaved: true, serverSaved: false };
     }
 }
@@ -4721,60 +4937,16 @@ function ringApplyFleetPlateSuffixFromGas_(vin, profile, gasJson, opts) {
     return true;
 }
 
-function ringTryMergePlateIntoVehicleRetryQueue_(vin, plateSuffix, profile) {
-    profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var vinNorm = _normalize(vin);
-    if (!vinNorm || !profile) return false;
-    var car = ringFindLocalVehicleByOwner_(vinNorm, profile);
-    if (!car) return false;
-    var queue = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
-    var changed = false;
-    for (var qi = 0; qi < queue.length; qi++) {
-        var item = queue[qi];
-        if (item.action !== 'vehicle' && item.action !== 'update_vehicle') continue;
-        if (!item.payload || item.payload.plateSuffixOnly || item.payload.nicknameOnly) continue;
-        if (_normalize(item.payload.vin) !== vinNorm) continue;
-        if (typeof ringRetryQueueItemMayFlush_ === 'function') {
-            if (!ringRetryQueueItemMayFlush_(item, profile)) continue;
-        } else {
-            var itemShop = String(item.queueOwnerShopId || '').trim();
-            var profShop = String(profile.shopId || '').trim();
-            var itemUser = String(item.queueOwnerUserId || '').trim();
-            var profUser = String(profile.userId || '').trim();
-            if (itemShop && profShop && itemShop !== profShop) continue;
-            if (itemUser && profUser && itemUser !== profUser) continue;
-            if (!itemShop && !itemUser) continue;
-        }
-        item.payload.plateSuffix = normalizePlateSuffixInput_(plateSuffix);
-        item.payload.plateSuffixSaveRev = ringEffectiveVehiclePlateSuffixSaveRev_(car);
-        item.payload.baseServerRev = ringVehicleBaseServerRevForPayload_(car);
-        changed = true;
-    }
-    if (changed) {
-        localStorage.setItem(DB_RETRY_QUEUE, JSON.stringify(queue));
-        try { ringRefreshPendingSyncBanner(); } catch (eMq) { /* ignore */ }
-    }
-    return changed;
-}
-
 function ringEnqueuePlateAfterVehicleSave_(vin, plateSuffix, profile, baseServerRev) {
-    if (ringTryMergePlateIntoVehicleRetryQueue_(vin, plateSuffix, profile)) return;
-    enqueueRetryVehiclePlateSuffix_(vin, plateSuffix, profile, baseServerRev);
+    return enqueueRetryVehiclePlateSuffix_(vin, plateSuffix, profile, baseServerRev);
 }
 
-function enqueueRetryVehiclePlateSuffix_(vin, plateSuffix, profile, baseServerRev) {
+function enqueueRetryVehiclePlateSuffix_(vin, plateSuffix, profile, baseServerRev, deliveryState = 'unknown') {
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    if (ringTryMergePlateIntoVehicleRetryQueue_(vin, plateSuffix, profile)) return;
     var scope = ringVehicleNickOwnerScope_(profile);
     var vinNorm = _normalize(vin);
     if (!scope || !vinNorm) return;
-    var queue = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
     var stableKey = 'update_vehicle_plate:' + scope + ':' + vinNorm;
-    queue = queue.filter(function (item) {
-        if (item.key !== stableKey) return true;
-        if (typeof ringRetryQueueItemMayFlush_ !== 'function' || !profile) return true;
-        return !ringRetryQueueItemMayFlush_(item, profile);
-    });
     var car = ringFindLocalVehicleByOwner_(vinNorm, profile);
     var payload = {
         vin: vinNorm,
@@ -4791,6 +4963,7 @@ function enqueueRetryVehiclePlateSuffix_(vin, plateSuffix, profile, baseServerRe
         queueItemId: ringGenerateQueueItemId_(),
         action: 'update_vehicle',
         payload: payload,
+        deliveryState,
         retryCount: 0,
         queuedAt: new Date().toISOString()
     };
@@ -4801,9 +4974,27 @@ function enqueueRetryVehiclePlateSuffix_(vin, plateSuffix, profile, baseServerRe
         if (ownerMeta.queueOwnerUserId) entry.queueOwnerUserId = ownerMeta.queueOwnerUserId;
     }
     if (!ringGasSupportsPlateSuffixDedicated_()) ringRetryQueueMarkBlocked_(entry, 'PLATE_GAS_UNSUPPORTED', 'permanent');
-    queue.push(entry);
-    localStorage.setItem(DB_RETRY_QUEUE, JSON.stringify(queue));
-    try { ringRefreshPendingSyncBanner(); } catch (ePl) { /* ignore */ }
+    ringRetryQueueAppend_(entry);
+    return ringWithRetryQueueWrite_(() => {
+        const rows = ringRetryQueueRead_();
+        if (!rows.some(item => item?.queueItemId === entry.queueItemId)) return;
+        const pendingVehicle = rows.find(item => item && (item.action === 'vehicle' || item.action === 'update_vehicle') &&
+            item.payload && !item.payload.plateSuffixOnly && !item.payload.nicknameOnly &&
+            !item.blockedKind && item.deliveryState !== 'unknown' && !item.registrationDenied && !ringRetryQueueItemIsRegistrationSuppressed_(item) &&
+            ringRetryQueueItemMayFlush_(item, profile) && _normalize(item.payload.vin) === vinNorm &&
+            (Number(item.payload.plateSuffixSaveRev) || 0) <= payload.plateSuffixSaveRev);
+        if (pendingVehicle && car) {
+            pendingVehicle.payload.plateSuffix = payload.plateSuffix;
+            pendingVehicle.payload.plateSuffixSaveRev = payload.plateSuffixSaveRev;
+            pendingVehicle.payload.baseServerRev = ringVehicleBaseServerRevForPayload_(car);
+        }
+        ringRetryQueueWrite_(rows.filter(item => {
+            if (!item || !ringRetryQueueItemMayFlush_(item, profile)) return true;
+            if (item.queueItemId === entry.queueItemId) return !pendingVehicle || !car;
+            return item.key !== stableKey || item.cancelledAt || item.deliveryState === 'unknown' || String(item.queuedAt || '') >= entry.queuedAt;
+        }));
+        try { ringRefreshPendingSyncBanner(); } catch (eR) { /* ignore */ }
+    });
 }
 
 /** 再送直前: plateSuffixOnly の baseServerRev と plateSuffix を最新化 */
@@ -5892,7 +6083,7 @@ async function updateFleetPlateSuffixOnServer_(vin, plateSuffix, baseServerRev) 
     var profile = typeof getCurrentProfile === 'function' ? getCurrentProfile() : null;
     ringMarkVehiclePlateSuffixPending_(vin, profile, plateSuffix);
     if (!ringGasSupportsPlateSuffixDedicated_()) {
-        enqueueRetryVehiclePlateSuffix_(vin, plateSuffix, profile, baseServerRev);
+        enqueueRetryVehiclePlateSuffix_(vin, plateSuffix, profile, baseServerRev, 'unsent');
         return {
             success: false,
             serverSaved: false,
@@ -5959,7 +6150,7 @@ async function updateFleetPlateSuffixOnServer_(vin, plateSuffix, baseServerRev) 
         });
     } catch (err) {
         var msg = String(err.message || err);
-        enqueueRetryVehiclePlateSuffix_(vin, plateSuffix, profile, baseServerRev);
+        enqueueRetryVehiclePlateSuffix_(vin, plateSuffix, profile, baseServerRev, ringRetryInitialDeliveryState_(err));
         return { success: false, error: msg, serverSaved: false, localSaved: true, queued: true };
     }
 }
@@ -6323,7 +6514,7 @@ async function syncVehiclesFromServer(options) {
         } catch (eMig) { /* ignore */ }
         try {
             if (ringRequestContextIsCurrent_(requestContext) && typeof ringReconcileVehicleRetryQueueAfterGetVehicles_ === 'function') {
-                ringReconcileVehicleRetryQueueAfterGetVehicles_(profile);
+                await ringReconcileVehicleRetryQueueAfterGetVehicles_(profile);
             }
         } catch (eRec) { /* ignore */ }
         return result(true);
@@ -6531,7 +6722,7 @@ function ringVehicleOwnerHasPendingVehicleQueue_(vin, profile) {
     var vinNorm = _normalize(vin);
     if (!vinNorm) return false;
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var q = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
+    var q = ringRetryQueueRead_();
     if (!Array.isArray(q) || !q.length) return false;
     for (var i = 0; i < q.length; i++) {
         var item = q[i];
@@ -6550,7 +6741,7 @@ function ringCountVehicleOwnerPendingQueue_(vin, profile) {
     var vinNorm = _normalize(vin);
     if (!vinNorm) return 0;
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var q = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
+    var q = ringRetryQueueRead_();
     if (!Array.isArray(q)) return 0;
     var n = 0;
     q.forEach(function (item) {
@@ -6567,27 +6758,28 @@ function ringCountVehicleOwnerPendingQueue_(vin, profile) {
 
 /** 削除確定時のみ: 明示 abandon 後に当該 VIN の車両キューを除去 */
 function ringAbandonRetryQueueForVehicleOwner_(vin, profile) {
-    var vinNorm = _normalize(vin);
-    if (!vinNorm) return;
-    profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var q = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
-    if (!Array.isArray(q) || !q.length) return;
-    var removed = [];
-    var next = q.filter(function (item) {
-        if (!item || (item.action !== 'vehicle' && item.action !== 'update_vehicle')) return true;
-        if (_normalize(item.payload && item.payload.vin) !== vinNorm) return true;
-        if (typeof ringRetryQueueItemMayFlush_ === 'function' && profile &&
-            !ringRetryQueueItemMayFlush_(item, profile)) {
-            return true;
+    return ringWithRetryQueueWrite_(() => {
+        var vinNorm = _normalize(vin);
+        if (!vinNorm) return;
+        profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
+        var q = ringRetryQueueRead_();
+        if (!Array.isArray(q) || !q.length) return;
+        var removed = [];
+        var next = q.filter(function (item) {
+            if (!item || (item.action !== 'vehicle' && item.action !== 'update_vehicle')) return true;
+            if (_normalize(item.payload && item.payload.vin) !== vinNorm) return true;
+            if (typeof ringRetryQueueItemMayFlush_ === 'function' && profile &&
+                !ringRetryQueueItemMayFlush_(item, profile)) {
+                return true;
+            }
+            removed.push(item);
+            return false;
+        });
+        if (next.length !== q.length) {
+            ringRetryQueueWrite_(next);
+            try { ringRefreshPendingSyncBanner(); } catch (eQ) { /* ignore */ }
         }
-        removed.push(item);
-        return false;
     });
-    if (next.length !== q.length) {
-        ringVoidRetryQueueItems_(removed);
-        localStorage.setItem(DB_RETRY_QUEUE, JSON.stringify(next));
-        try { ringRefreshPendingSyncBanner(); } catch (eQ) { /* ignore */ }
-    }
 }
 
 function ringVehicleOwnerHasPendingVehicleChanges_(vin, profile) {
@@ -6635,7 +6827,7 @@ async function ringDeleteVehicleViaGas_(vin, profile, opts) {
     }
     var response = await sendToGAS_Safe('delete_vehicle', { vin: vin }, { silentToast: true });
     if (response && response.ok === true && opts.abandonPendingVehicleQueue) {
-        ringAbandonRetryQueueForVehicleOwner_(vin, profile);
+        await ringAbandonRetryQueueForVehicleOwner_(vin, profile);
     }
     return response;
 }
@@ -7019,17 +7211,20 @@ function ringHandleForegroundVehicleConflict_(vin, err, profile, gasPayload, gas
  * 車両の追加・更新
  * @param {object} v
  */
-function ringHoldDeniedRegistration_(vin, profile, reason) {
-    const queue = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
-    let changed = false;
-    for (const item of queue) {
-        if (item.action !== 'vehicle' || _normalize(item.payload?.vin) !== _normalize(vin) ||
-            !ringRetryQueueItemMayFlush_(item, profile)) continue;
-        item.registrationDenied = true;
-        ringRetryQueueMarkBlocked_(item, reason, 'permanent');
-        changed = true;
-    }
-    if (changed) localStorage.setItem(DB_RETRY_QUEUE, JSON.stringify(queue));
+function ringHoldDeniedRegistration_(sentPayload, profile, reason, snapshot) {
+    return ringWithRetryQueueWrite_(() => {
+        const queue = ringRetryQueueRead_();
+        let changed = false;
+        for (const item of queue) {
+            if (item?.action !== 'vehicle' || _normalize(item.payload?.vin) !== _normalize(sentPayload.vin) ||
+                !ringRetryQueueItemMayFlush_(item, profile)) continue;
+            if (snapshot.get(ringResolveQueueItemId_(item)) !== JSON.stringify(item)) continue;
+            if (item.payload.ownerConfirmed !== sentPayload.ownerConfirmed || item.payload.claimToken) continue;
+            ringRecordRegistrationDenial_(item, reason);
+            changed = true;
+        }
+        if (changed) ringRetryQueueWrite_(queue);
+    });
 }
 
 async function ringRegisterPersonalVehicle_(draft, ownerChoice, profile, previous, opts) {
@@ -7039,6 +7234,8 @@ async function ringRegisterPersonalVehicle_(draft, ownerChoice, profile, previou
     const payload = ringBuildVehicleGasPayload_(draft, profile);
     if (typeof ownerChoice === 'boolean') payload.ownerConfirmed = ownerChoice;
     payload.vehicleSaveRev = ringGetVehicleSaveRev_(draft);
+    const queuedBeforeRequest = new Map(ringRetryQueueRead_().filter(Boolean)
+        .map(item => [ringResolveQueueItemId_(item), JSON.stringify(item)]));
     let challenge = false;
     let response;
     function storeDraft(approved) {
@@ -7058,7 +7255,7 @@ async function ringRegisterPersonalVehicle_(draft, ownerChoice, profile, previou
         if (!ringRequestContextIsCurrent_(ctx)) return fail('STALE_SESSION');
         if (response?.error === 'OWNER_CLAIM_REQUIRED') {
             challenge = true;
-            ringHoldDeniedRegistration_(draft.vin, profile, response.error);
+            await ringHoldDeniedRegistration_(payload, profile, response.error, queuedBeforeRequest);
             if (ownerChoice === false || !window.ringOwnerPlatformUi?.showOwnerClaimModal) return fail(response.error);
             const proof = await window.ringOwnerPlatformUi.showOwnerClaimModal(draft.vin);
             if (!ringRequestContextIsCurrent_(ctx)) return fail('STALE_SESSION');
@@ -7072,13 +7269,13 @@ async function ringRegisterPersonalVehicle_(draft, ownerChoice, profile, previou
         }
         const transportFailure = !err.gasResponse && /^(NETWORK_ERROR|REQUEST_TIMEOUT|OFFLINE|HTTP_(408|429|5\d\d))$/.test(err.message);
         if (challenge || !transportFailure) {
-            if (ringIsGasVehicleHardDenyError_(err.message) || /^(LIMIT_REACHED|OWNER_CHANGED|CLAIM_TOKEN_)/.test(err.message)) {
-                ringHoldDeniedRegistration_(draft.vin, profile, err.message);
+            if (err.gasResponse?.success === false && ringRegistrationDenialCode_(err.gasResponse.error)) {
+                await ringHoldDeniedRegistration_(payload, profile, err.gasResponse.error, queuedBeforeRequest);
             }
             return fail(err.message);
         }
         if (!storeDraft(false)) return fail('車両情報が更新されました。一覧から再確認してください。');
-        enqueueRetry('vehicle', payload, profile);
+        enqueueRetry('vehicle', payload, profile, undefined, ringRetryInitialDeliveryState_(err));
         return {success:false, error:err.message, queued:true, localSaved:true, serverSaved:false};
     }
     if (!ringRequestContextIsCurrent_(ctx)) return fail('STALE_SESSION');
@@ -7210,7 +7407,7 @@ async function addVehicle(v, opts) {
             return { success: false, error: msg, localSaved: true, serverSaved: false, queued: false };
         }
         ringPersistVehicleNicknameAfterGas_(merged.vin, null, payloadHadNickname, profile);
-        enqueueRetry('vehicle', gasPayload);
+        enqueueRetry('vehicle', gasPayload, profile, undefined, ringRetryInitialDeliveryState_(err));
         return { success: false, error: err.message, queued: true, localSaved: true, serverSaved: false };
     }
 }
@@ -7309,7 +7506,7 @@ async function updateVehicle(v, opts) {
             return { success: false, error: msg, localSaved: true, serverSaved: false, queued: false };
         }
         ringPersistVehicleNicknameAfterGas_(merged.vin, null, payloadHadNickname, profile);
-        enqueueRetry('update_vehicle', gasPayload);
+        enqueueRetry('update_vehicle', gasPayload, profile, undefined, ringRetryInitialDeliveryState_(err));
         return { success: false, error: err.message, queued: true, localSaved: true, serverSaved: false };
     }
 }
@@ -7320,6 +7517,7 @@ async function updateVehicle(v, opts) {
 async function saveLog(d) {
     const list = readLogsArray();
     const newLogId = String(d.log_id || d.logId || '').trim() || ringGenerateMaintenanceLogId_();
+    d.log_id = newLogId;
     const profile = getCurrentProfile() || {};
     const cleanVin = (d.vin || "").toUpperCase();
 
@@ -7337,7 +7535,9 @@ async function saveLog(d) {
     if (ownedCar && ownedCar.ownerPeriodId) newEntry.ownerPeriodId = ownedCar.ownerPeriodId;
     newEntry.createdAt = newEntry.createdAt || new Date().toISOString();
 
-    list.push(newEntry);
+    if (!list.some(entry => entry.log_id === newLogId && entry.vin === cleanVin &&
+        String(entry.shopId || '') === String(newEntry.shopId || '') &&
+        String(entry.userId || '') === String(newEntry.userId || ''))) list.push(newEntry);
     localStorage.setItem(DB_LOGS, JSON.stringify(list));
 
     try {
@@ -7353,7 +7553,7 @@ async function saveLog(d) {
             });
             return { logId: newLogId, localSaved: true, serverSaved: false, error: msg, queued: false };
         }
-        enqueueRetry('log', Object.assign({}, newEntry, { ownerResend: true }), profile);
+        enqueueRetry('log', Object.assign({}, newEntry, { ownerResend: true }), profile, undefined, ringRetryInitialDeliveryState_(err));
         return { logId: newLogId, localSaved: true, serverSaved: false, error: err.message, queued: true };
     }
 }
@@ -7539,12 +7739,15 @@ async function sendToGAS_Safe(actionType, data, opts) {
     try {
     const payload = JSON.parse(JSON.stringify(data || {}));
     const dailyWireActions = {
-        get_daily_history: 'get_daily_history_v635', save_inspection: 'save_daily_inspection_v635',
+        get_daily_history: 'get_daily_history_v635',
+        save_inspection: (getCurrentProfile()?.shopId || opts?.deferredWrite) ? 'save_daily_inspection_v642' : 'save_daily_inspection_v635',
         update_daily_inspection: 'update_daily_inspection_v635',
         get_maintenance_history: 'get_maintenance_history_v635', get_shop_maintenance_history: 'get_shop_maintenance_history_v635',
         get_maintenance_photo: 'get_maintenance_photo_v635'
     };
     payload.action = dailyWireActions[actionType] || actionType;
+    if (opts?.deferredWrite && actionType === 'save_inspection') payload.deferredWrite = true;
+    if (opts?.deferredWrite && actionType === 'log') payload.action = 'log_replay_v642';
 
     if (actionType === 'vehicle') {
         delete payload.number;
@@ -7560,6 +7763,11 @@ async function sendToGAS_Safe(actionType, data, opts) {
         ? String(opts.authToken).trim()
         : ringResolveActiveAuthToken();
     if (authToken !== requestContext.token) throw new Error('STALE_SESSION');
+    if (navigator.onLine === false && /^(vehicle|update_vehicle|log|save_inspection|update_daily_inspection)$/.test(actionType)) {
+        const offline = new Error('OFFLINE');
+        offline.ringNotSent = true;
+        throw offline;
+    }
     if (/^(create_fleet_booking|update_fleet_booking|invalidate_fleet_booking_request)$/.test(actionType) &&
         typeof navigator !== 'undefined' && navigator.onLine === false) throw new Error('OFFLINE');
     if (authToken) payload.authToken = authToken;
@@ -7590,6 +7798,10 @@ async function sendToGAS_Safe(actionType, data, opts) {
         }
         if (actionType === 'vehicle' && json && json.error === 'OWNER_CLAIM_REQUIRED') return json;
         var gasErr = (json && json.error) ? String(json.error) : 'GAS保存に失敗しました';
+        if (['save_daily_inspection_v642','log_replay_v642'].includes(payload.action) &&
+            (gasErr === 'UNKNOWN_ACTION' || gasErr === '不明なアクションです: ' + payload.action)) {
+            gasErr = 'DEFERRED_SERVER_UPGRADE_REQUIRED';
+        }
         var gasErrObj = new Error(gasErr);
         if (json && typeof json === 'object') gasErrObj.gasResponse = json;
         throw gasErrObj;
@@ -7722,8 +7934,7 @@ function ringRetryQueueBuildFlushContext_(item) {
 /**
  * GAS 失敗分を再送キューへ（C-01）
  */
-function enqueueRetry(action, payload, sourceProfile) {
-    const queue = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
+function enqueueRetry(action, payload, sourceProfile, reviewReason, deliveryState = 'unsent') {
     let key = action + ':' + (payload.log_id
         ? payload.log_id
         : (payload.originalLogId
@@ -7736,7 +7947,6 @@ function enqueueRetry(action, payload, sourceProfile) {
     if (action === 'save_inspection' || action === 'update_daily_inspection') {
         key += ':' + JSON.stringify([profile?.shopType, profile?.shopId || '', profile?.userId]);
     }
-    if (queue.some((item) => item.key === key)) return;
     const stored = JSON.parse(JSON.stringify(payload || {}));
     delete stored.action;
     var ownerMeta = ringRetryQueueResolveOwner_(profile);
@@ -7746,6 +7956,7 @@ function enqueueRetry(action, payload, sourceProfile) {
         action,
         payload: stored,
         retryCount: 0,
+        deliveryState,
         queuedAt: new Date().toISOString()
     };
     if (profile && profile.shopId && (action === 'save_inspection' || action === 'update_daily_inspection')) entry.dailyStaffId = profile.userId;
@@ -7761,13 +7972,24 @@ function enqueueRetry(action, payload, sourceProfile) {
             stored.vehicleSaveRev = ringGetVehicleSaveRev_(carQ);
         }
     }
-    queue.push(entry);
-    localStorage.setItem(DB_RETRY_QUEUE, JSON.stringify(queue));
+    if (reviewReason) ringRetryQueueMarkBlocked_(entry, reviewReason, 'review');
+    const duplicate = ringRetryQueueRead_().some(item => item && item.key === key &&
+        !item.blockedKind && !item.registrationDenied &&
+        item.queueOwnerShopId === entry.queueOwnerShopId && item.queueOwnerUserId === entry.queueOwnerUserId &&
+        item.queueOwnerMode === entry.queueOwnerMode && JSON.stringify(item.payload) === JSON.stringify(stored));
+    if (duplicate) return;
+    ringRetryQueueAppend_(entry);
     try { ringRefreshPendingSyncBanner(); } catch (eR) { /* ignore */ }
     ringLogSystemEvent('SAVE_FAIL', {
         error_message: 'retry_queued',
         payload: { gasAction: action, queued: true, key: key }
     });
+}
+
+function ringRetryInitialDeliveryState_(error) {
+    if (error?.ringNotSent) return 'unsent';
+    if (error?.gasResponse && /^(INSPECTION_DATE_REVIEW_REQUIRED|INSPECTION_DATE_OUT_OF_RANGE|VEHICLE_NOT_REGISTERED|DEFERRED_SERVER_UPGRADE_REQUIRED|VEHICLE_CONFLICT|LOG_ID_CONFLICT|DAILY_INSPECTION_LOG_ID_CONFLICT)$/.test(error.message)) return 'rejected';
+    return 'unknown';
 }
 
 /**
@@ -7778,13 +8000,27 @@ async function saveInspectionToGasWithRetry(payload) {
     const data = payload && typeof payload === 'object'
         ? JSON.parse(JSON.stringify(payload))
         : {};
+    if (sourceProfile?.shopId) {
+        var inspDate = String(data.date || '').trim().slice(0, 10);
+        if (!ringShopInspectionDateIsValid_(data.vin, inspDate)) {
+            ringLogSystemEvent('SAVE_FAIL', {
+                error_message: 'INSPECTION_DATE_OUT_OF_RANGE',
+                payload: { gasAction: 'save_inspection', queued: false, date: inspDate }
+            });
+            return { serverSaved: false, hardFail: true, error: 'INSPECTION_DATE_OUT_OF_RANGE' };
+        }
+    }
     try {
         await sendToGAS_Safe('save_inspection', data);
         return { serverSaved: true };
     } catch (err) {
         const msg = String(err && err.message ? err.message : err || '');
+        if (msg === 'INSPECTION_DATE_REVIEW_REQUIRED') {
+            enqueueRetry('save_inspection', data, sourceProfile, msg, ringRetryInitialDeliveryState_(err));
+            return { serverSaved: false, queued: true, error: msg };
+        }
         if (/VEHICLE_NOT_REGISTERED/.test(msg) && ringVehicleOwnerHasQueuedVehicleWrite_(data.vin)) {
-            enqueueRetry('save_inspection', data, sourceProfile);
+            enqueueRetry('save_inspection', data, sourceProfile, undefined, ringRetryInitialDeliveryState_(err));
             return { serverSaved: false, queued: true, error: msg };
         }
         if (/DAILY_INSPECTION_LOG_ID_CONFLICT/.test(msg)) {
@@ -7801,7 +8037,7 @@ async function saveInspectionToGasWithRetry(payload) {
             });
             return { serverSaved: false, hardFail: true, error: msg };
         }
-        enqueueRetry('save_inspection', data, sourceProfile);
+        enqueueRetry('save_inspection', data, sourceProfile, undefined, ringRetryInitialDeliveryState_(err));
         return { serverSaved: false, queued: true, error: msg };
     }
 }
@@ -7827,7 +8063,7 @@ async function updateDailyInspectionToGasWithRetry(payload) {
             });
             return { serverSaved: false, hardFail: true, error: msg };
         }
-        enqueueRetry('update_daily_inspection', data, sourceProfile);
+        enqueueRetry('update_daily_inspection', data, sourceProfile, undefined, ringRetryInitialDeliveryState_(err));
         return { serverSaved: false, queued: true, error: msg };
     }
 }
@@ -7838,31 +8074,108 @@ let __ringRetryFlushBusy = false;
  * オンライン復帰などで再送キューを空に近づける（C-01）
  */
 async function flushRetryQueue(opts) {
+    if (!navigator.locks?.request) return {results:[], unavailable:'locks'};
+    if (ringIsDemoGasOffline_()) return {results:[], unavailable:'offline'};
+    const context = ringCaptureRequestContext_();
+    return navigator.locks.request('ring-retry-queue-send-v640', {ifAvailable:true}, lock => {
+        if (!ringRequestContextIsCurrent_(context)) return {results:[], unavailable:'session'};
+        if (!lock) return {results:[], unavailable:'busy'};
+        return ringFlushRetryQueueLocked_(opts, context);
+    });
+}
+
+async function ringFlushRetryQueueLocked_(opts, flushRequestContext) {
     opts = opts || {};
-    ringRetryQueueResumePlateGasBlocks_(!!opts.resumeStopped, !!opts.resumeStopped);
-    if (ringIsDemoGasOffline_()) return;
-    if (__ringRetryFlushBusy) return;
-    var flushRequestContext = ringCaptureRequestContext_();
+    await ringRetryQueueResumePlateGasBlocks_(!!opts.resumeStopped, !!opts.resumeStopped);
+    if (ringIsDemoGasOffline_()) return {results:[], unavailable:'offline'};
+    if (!ringRequestContextIsCurrent_(flushRequestContext)) return {results:[], unavailable:'session'};
+    if (__ringRetryFlushBusy) return {results:[], unavailable:'busy'};
     __ringRetryFlushBusy = true;
     try {
+        const profile = getCurrentProfile();
+        const selected = opts.selected || null;
+        if (selected) await ringWithRetryQueueWrite_(() => {
+            if (!ringRequestContextIsCurrent_(flushRequestContext)) return;
+            const rows = ringRetryQueueRead_();
+            const groups = ringRetryDuplicateGroups_(rows, profile);
+            let changed = false;
+            for (const item of rows) {
+                const id = ringResolveQueueItemId_(item);
+                const group = groups.get(id);
+                if (!group || !Object.hasOwn(selected,id) || selected[id].item !== ringRetrySelectionVersion_(item) ||
+                    selected[id].group !== ringRetryGroupVersion_(group) || !ringRetryQueueCanSelect_(item,group) ||
+                    group.filter(candidate => Object.hasOwn(selected,ringResolveQueueItemId_(candidate))).length !== 1) continue;
+                // Save the user's choice before sending. If the response is lost, only the same
+                // operation can be retried, even when the alternative has a different operation ID.
+                for (const candidate of group) candidate.duplicateChoiceId = id;
+                changed = true;
+            }
+            if (changed) ringRetryQueueWrite_(rows);
+        });
         var tombMapAtFlush = ringLoadRetryQueueTombstones_();
         __ringRetryFlushVoidItemIds = {};
         Object.keys(tombMapAtFlush).forEach(function (tk) {
             __ringRetryFlushVoidItemIds[tk] = true;
         });
-        const queue = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
+        const queue = ringRetryQueueRead_();
         if (!queue.length) {
             try { ringRefreshPendingSyncBanner(); } catch (eEmpty) { /* ignore */ }
-            return;
+            return {results:[]};
         }
+        var flushProfileAtStart = typeof getCurrentProfile === 'function' ? getCurrentProfile() : null;
         const queueAtStart = JSON.parse(JSON.stringify(queue));
+        queue.sort((a,b) => Number(b?.action === 'vehicle') - Number(a?.action === 'vehicle'));
+        const duplicateGroups = ringRetryDuplicateGroups_(queueAtStart, flushProfileAtStart);
         let remaining = [];
         var completedItemIds = {};
-        var flushProfileAtStart = typeof getCurrentProfile === 'function' ? getCurrentProfile() : null;
+        const attempts = new Map();
         for (const item of queue) {
+            if (item.cancelledAt || item.correctionPending) continue;
+            const id = ringResolveQueueItemId_(item);
+            const startingItem = queueAtStart.find(row => ringResolveQueueItemId_(row) === id);
+            const latestItem = ringRetryQueueRead_().find(row => ringResolveQueueItemId_(row) === id);
+            if (JSON.stringify(startingItem) !== JSON.stringify(latestItem)) continue;
             if (!ringRequestContextIsCurrent_(flushRequestContext)) break;
             if (ringRetryQueueItemIsForeign_(item, flushProfileAtStart)) {
                 continue;
+            }
+            if (ringRetryQueueItemIsRegistrationSuppressed_(item) || ringRetryQueueLegacyRegistrationNeedsReview_(item)) {
+                ringRetryQueuePushOrKeep_(remaining, item);
+                continue;
+            }
+            const group = duplicateGroups.get(id);
+            if (selected && (!Object.hasOwn(selected,id) || selected[id].item !== ringRetrySelectionVersion_(startingItem) ||
+                selected[id].group !== ringRetryGroupVersion_(group) ||
+                !(ringRetryQueueCanSelect_(item,group) || !group && ringRetryQueueItemCountsAsPending_(item,flushProfileAtStart)))) continue;
+            if (group && (!selected || group.filter(candidate => Object.hasOwn(selected,ringResolveQueueItemId_(candidate))).length !== 1)) {
+                ringRetryQueueMarkBlocked_(item, 'DUPLICATE_CHOICE_REQUIRED', 'review');
+                ringRetryQueuePushOrKeep_(remaining,item);
+                continue;
+            }
+            if (item.blockedError === 'DUPLICATE_NOT_SELECTED') continue;
+            if (ringIsPriorDayInspectionHold_(item) ||
+                (selected && ringRetryQueueCanSelect_(item,group)) ||
+                (item.blockedError === 'DUPLICATE_CHOICE_REQUIRED' && !group)) {
+                delete item.blockedKind;
+                delete item.blockedError;
+                item.retryStopped = false;
+            }
+            if (item.blockedKind) continue;
+            if (!selected && !opts.resumeStopped && Number(item.nextAttemptAt || 0) > Date.now()) continue;
+            if (!selected && navigator.onLine === false) break;
+            if (['log','save_inspection'].includes(item.action) && item.payload?.vin) {
+                const vin = _normalize(item.payload.vin);
+                const source = queueAtStart.find(candidate => candidate?.action === 'vehicle' &&
+                    _normalize(candidate.payload?.vin) === vin && ringRetryQueueItemMayFlush_(candidate,flushProfileAtStart) &&
+                    !completedItemIds[ringResolveQueueItemId_(candidate)]);
+                if (source && !ringFindLocalVehicleByOwner_(vin,flushProfileAtStart)) {
+                    if (source.cancelledAt || ringRetryQueueItemIsRegistrationSuppressed_(source) ||
+                        ringRetryQueueLegacyRegistrationNeedsReview_(source)) {
+                        ringRetryQueueMarkBlocked_(item,'VEHICLE_NOT_REGISTERED','review');
+                        ringRetryQueuePushOrKeep_(remaining,item);
+                    }
+                    continue;
+                }
             }
             ringEnsureQueueItemId_(item, flushProfileAtStart);
             var tombIdEarly = ringResolveQueueItemId_(item);
@@ -7894,17 +8207,16 @@ async function flushRetryQueue(opts) {
             var flushItem = platePrep.item;
             ringEnsureQueueItemId_(flushItem, sendProfile);
             if (flushItem.action === 'vehicle' && !sendProfile?.shopId) {
-                const live = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []).find(entry =>
+                const live = ringRetryQueueRead_().find(entry =>
                     ringResolveQueueItemId_(entry) === ringResolveQueueItemId_(flushItem));
-                if (live?.registrationDenied || flushItem.payload?.claimToken) {
-                    ringRetryQueueMarkBlocked_(flushItem, live?.blockedError || 'OWNER_CLAIM_REQUIRED', 'permanent');
-                    flushItem.registrationDenied = true;
+                if (ringRetryQueueItemIsRegistrationSuppressed_(live) || flushItem.payload?.claimToken) {
+                    ringRetryQueueMarkBlocked_(flushItem, 'RETRY_REVIEW_REQUIRED', 'review');
                     ringRetryQueuePushOrKeep_(remaining, flushItem);
                     continue;
                 }
             }
             if (flushItem.retryStopped) {
-                if (opts.resumeStopped && !ringRetryQueueItemIsBlocked_(flushItem)) {
+                if (!ringRetryQueueItemIsBlocked_(flushItem)) {
                     flushItem.retryStopped = false;
                 } else {
                     ringRetryQueuePushOrKeep_(remaining, flushItem);
@@ -7923,21 +8235,47 @@ async function flushRetryQueue(opts) {
                 ringRetryQueuePushOrKeep_(remaining, flushItem);
                 continue;
             }
+            const previousDelivery = startingItem.deliveryState;
             try {
                 var resend = flushItem.action === 'log' ? Object.assign({}, flushItem.payload, {ownerResend: true}) : flushItem.payload;
+                const prepared = await ringWithRetryQueueWrite_(() => {
+                    if (!ringRequestContextIsCurrent_(flushRequestContext)) return false;
+                    const rows = ringRetryQueueRead_();
+                    const live = rows.find(row => ringResolveQueueItemId_(row) === sentItemId);
+                    if (!live || JSON.stringify(live) !== JSON.stringify(startingItem)) return false;
+                    live.deliveryState = 'unknown';
+                    ringRetryQueueWrite_(rows);
+                    return true;
+                });
+                if (!prepared || !ringRequestContextIsCurrent_(flushRequestContext)) continue;
+                startingItem.deliveryState = flushItem.deliveryState = 'unknown';
+                attempts.set(sentItemId, {label:ringDescribeRetryQueueItem_(flushItem), item:flushItem});
                 var flushJson = await sendToGAS_Safe(flushItem.action, resend, {
                     authToken: flushCtx.token,
-                    silentToast: true
+                    silentToast: true,
+                    deferredWrite: true
                 });
                 if (!ringRequestContextIsCurrent_(flushRequestContext) || !ringRetryResponseApplyAllowed_(flushOwnerSnap)) {
                     ringRetryQueuePushOrKeep_(remaining, flushItem);
                     continue;
                 }
+                const attempt = attempts.get(sentItemId);
+                attempt.acknowledged = flushJson?.success === true;
+                attempt.code = flushJson?.error || '';
+                attempt.serverLogId = flushJson?.log_id;
+                if (attempt.acknowledged && ['log','save_inspection'].includes(flushItem.action) && resend.log_id &&
+                    String(attempt.serverLogId || '') !== String(resend.log_id)) {
+                    attempt.acknowledged = false;
+                    attempt.code = 'SAVE_RECEIPT_ID_MISMATCH';
+                    ringRetryQueueMarkBlocked_(flushItem,attempt.code,'review');
+                    ringRetryQueuePushOrKeep_(remaining,flushItem);
+                    continue;
+                }
                 var applyProfile = ringProfileFromFlushSnapshot_(flushOwnerSnap.profile) || sendProfile;
                 var flushVin = flushItem.payload && flushItem.payload.vin;
                 if (flushItem.action === 'vehicle' && flushJson?.error === 'OWNER_CLAIM_REQUIRED') {
-                    flushItem.registrationDenied = true;
-                    ringRetryQueueMarkBlocked_(flushItem, flushJson.error, 'permanent');
+                    ringRecordRegistrationDenial_(flushItem, flushJson.error);
+                    if (previousDelivery !== 'unknown') flushItem.deliveryState = 'rejected';
                     ringRetryQueuePushOrKeep_(remaining, flushItem);
                     continue;
                 }
@@ -8015,7 +8353,7 @@ async function flushRetryQueue(opts) {
                     if (pendingPlate && pendingPlate.plateSuffixPendingCloud === true) {
                         // A newer screen save may already have persisted this plate while the
                         // old request was in flight. Keep that queue, not a duplicate fallback.
-                        var livePlateQueue = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
+                        var livePlateQueue = ringRetryQueueRead_();
                         var plateAlreadyQueued = livePlateQueue.some(function (newer) {
                             var id = ringResolveQueueItemId_(newer);
                             var p = newer && newer.payload;
@@ -8065,10 +8403,32 @@ async function flushRetryQueue(opts) {
                     continue;
                 }
                 var flushErrMsg = String(e && e.message ? e.message : e || '');
-                if ((flushItem.action === 'vehicle' && !sendProfile?.shopId && e.gasResponse &&
-                    !ringIsGasVehicleConflictError_(flushErrMsg) && !/AUTH_|SESSION_|LOCK_|BUSY/.test(flushErrMsg)) ||
-                    ringIsGasVehicleHardDenyError_(flushErrMsg)) {
-                    ringRetryQueueMarkBlocked_(flushItem, flushErrMsg, 'permanent');
+                if (!attempts.has(sentItemId)) throw e;
+                attempts.get(sentItemId).code = flushErrMsg;
+                if (flushErrMsg === 'RETRY_OPERATION_CLOSED' && ['log','save_inspection'].includes(flushItem.action) &&
+                    e.gasResponse?.log_id === flushItem.payload.log_id) {
+                    flushItem.cancelledAt = new Date().toISOString();
+                    ringRetryQueueMarkBlocked_(flushItem,'RETRY_CANCELLED_BY_USER','cancelled');
+                    ringRetryQueuePushOrKeep_(remaining,flushItem);
+                    continue;
+                }
+                if (previousDelivery && previousDelivery !== 'unknown' && ringRetryInitialDeliveryState_(e) === 'rejected')
+                    flushItem.deliveryState = 'rejected';
+                if (flushItem.action === 'vehicle' && e.gasResponse?.success === false &&
+                    ringRegistrationDenialCode_(e.gasResponse.error)) {
+                    ringRecordRegistrationDenial_(flushItem, e.gasResponse.error);
+                    if (previousDelivery && previousDelivery !== 'unknown') flushItem.deliveryState = 'rejected';
+                    ringRetryQueuePushOrKeep_(remaining, flushItem);
+                    continue;
+                }
+                if (flushErrMsg === 'INSPECTION_DATE_REVIEW_REQUIRED' || flushErrMsg === 'INSPECTION_DATE_OUT_OF_RANGE') {
+                    ringRetryQueueMarkBlocked_(flushItem, flushErrMsg, 'review');
+                    ringRetryQueuePushOrKeep_(remaining, flushItem);
+                    continue;
+                }
+                if (['INSPECTION_SERVER_UPGRADE_REQUIRED','DEFERRED_SERVER_UPGRADE_REQUIRED'].includes(flushErrMsg)) {
+                    flushItem.lastRetryError = flushErrMsg;
+                    flushItem.nextAttemptAt = Date.now() + 60000;
                     ringRetryQueuePushOrKeep_(remaining, flushItem);
                     continue;
                 }
@@ -8105,29 +8465,74 @@ async function flushRetryQueue(opts) {
                         ringProfileFromFlushSnapshot_(flushOwnerSnap.profile) || sendProfile, flushSyncOpts);
                 }
                 ringRetryQueueRecordFailure_(flushItem);
+                flushItem.lastRetryError = flushErrMsg;
+                flushItem.nextAttemptAt = Date.now() + Math.min(300000, 15000 * Math.pow(2,Math.min(5,flushItem.retryCount || 0)));
                 ringRetryQueuePushOrKeep_(remaining, flushItem);
             }
         }
-        remaining = ringFinalizeRetryQueueAfterFlush_(remaining, queueAtStart, completedItemIds, flushProfileAtStart);
-        localStorage.setItem(DB_RETRY_QUEUE, JSON.stringify(remaining));
+        const duplicateLeft = [];
+        await ringWithRetryQueueWrite_(() => {
+            // Acknowledgement and exclusion of the other choices share the same
+            // queue transaction, and never replace a record changed by another tab.
+            const resolved = selected ? Array.from(attempts).filter(([id, attempt]) =>
+                attempt.acknowledged && completedItemIds[id] && duplicateGroups.has(id)) : [];
+            for (const [id] of resolved) for (const candidate of duplicateGroups.get(id)) {
+                const otherId = ringResolveQueueItemId_(candidate);
+                if (otherId === id) continue;
+                const live = ringRetryQueueRead_().find(row => ringResolveQueueItemId_(row) === otherId);
+                if (JSON.stringify(live) !== JSON.stringify(candidate)) continue;
+                const winner = attempts.get(id);
+                const kept = {...live,duplicateResolution:{selectedId:id,resolvedAt:new Date().toISOString(),
+                    serverLogId:String(winner.serverLogId || ''), action:winner.item.action, date:winner.item.payload.date || ''}};
+                ringRetryQueueMarkBlocked_(kept,'DUPLICATE_NOT_SELECTED','review');
+                duplicateLeft.push({id:otherId,item:ringRetrySelectionVersion_(kept)});
+                remaining.push(kept);
+            }
+            ringRetryQueueWrite_(ringFinalizeRetryQueueAfterFlush_(remaining, queueAtStart, completedItemIds, flushProfileAtStart));
+        });
         try { ringRefreshPendingSyncBanner(); } catch (eR2) { /* ignore */ }
+        if (!ringRequestContextIsCurrent_(flushRequestContext)) return {results:[], unavailable:'session'};
+        const liveIds = new Set(ringRetryQueueRead_().map(ringResolveQueueItemId_));
+        const results = Array.from(attempts, ([id, attempt]) => {
+            const item = attempt.item;
+            let status = '未送信';
+            if (attempt.acknowledged && completedItemIds[id] && !liveIds.has(id)) status = '送信完了';
+            else if (item.cancelledAt) status = '登録キャンセル済み';
+            else if (ringRetryQueueItemIsRegistrationSuppressed_(item)) status = '登録拒否';
+            else if (/AUTH_|ROLE_DENIED|ACCESS_DENIED|EDIT_DENIED/.test(item.blockedError || attempt.code)) status = '権限エラー';
+            else if (item.blockedKind === 'conflict' || /CONFLICT/.test(attempt.code)) status = '競合';
+            else if (attempt.code === 'SAVE_RECEIPT_ID_MISMATCH') status = '保存結果未確認';
+            else if (/^(NETWORK_ERROR|REQUEST_TIMEOUT|HTTP_)/.test(attempt.code)) status = '通信失敗・保存結果未確認';
+            else if (/^OFFLINE$/.test(attempt.code)) status = '通信失敗・未送信';
+            else if (item.blockedKind) status = '確認待ち';
+            return {label:attempt.label, status, code:item.blockedError || attempt.code};
+        });
+        if (selected) for (const item of queueAtStart) {
+            const id = ringResolveQueueItemId_(item);
+            if (Object.hasOwn(selected,id) && !attempts.has(id) && ringRetryQueueItemMayFlush_(item,flushProfileAtStart)) {
+                results.push({label:ringDescribeRetryQueueItem_(item),status:item.deliveryState === 'unknown'
+                    ? '保存結果未確認' : '選択後に状態が変わりました。内容を確認してください。',code:''});
+            }
+        }
+        return {results,duplicateLeft};
     } finally {
         __ringRetryFlushVoidItemIds = null;
         __ringRetryFlushBusy = false;
     }
 }
 
-/** 送信待ちバーを出さないページ（ログイン前など） */
+/** The queue runs on every page. Its summary belongs on the account home. */
 function ringShouldAttachPendingSyncBanner() {
     if (typeof window === 'undefined' || typeof document === 'undefined') return false;
     const f = (window.location.pathname || '').split('/').pop() || '';
-    return !/^(login|user_login|user_line_callback|register|biz_register|splash)\.html$/i.test(f);
+    return /^(user_home|factory_home|dealer_home|admin_dashboard)\.html$/i.test(f);
 }
 
 /** 切替・ログアウト直後に未送信案内 DOM を消す（件数再計算前） */
 function ringClearPendingSyncUi_() {
     var el = document.getElementById('ring-pending-sync-banner');
     if (el) el.remove();
+    document.body?.classList.remove('ring-has-pending-sync');
     var pbar = document.getElementById('ringPendingSyncBar');
     if (pbar) {
         pbar.style.display = 'none';
@@ -8146,15 +8551,19 @@ function ringRefreshPendingSyncHomeBar_() {
         return;
     }
     pbar.style.display = 'block';
-    pbar.textContent = '未送信のデータがあります（' + n + '件）。接続後に送信します。';
+    pbar.textContent = '未送信のデータがあります（' + n + '件）。' + (navigator.locks?.request
+        ? '接続後に送信します。' : 'この画面では自動送信できないため、端末に保持しています。');
 }
 
 /**
  * GAS 再送キュー件数があるときトップに注意バーを出し、手動で flushRetryQueue 可能にする。
  */
 function ringRefreshPendingSyncBanner() {
+    if (!ringShouldAttachPendingSyncBanner()) {
+        ringClearPendingSyncUi_();
+        return;
+    }
     try { ringRefreshPendingSyncHomeBar_(); } catch (eHomeBar) { /* ignore */ }
-    if (!ringShouldAttachPendingSyncBanner()) return;
     var n = getPendingRetryCount();
     var attn = 0;
     try { attn = ringCountSyncAttention_(); } catch (eAttn) { attn = 0; }
@@ -8162,6 +8571,7 @@ function ringRefreshPendingSyncBanner() {
     var el = document.getElementById(id);
     if (!n && !attn) {
         if (el) el.remove();
+        document.body?.classList.remove('ring-has-pending-sync');
         return;
     }
     if (!el) {
@@ -8170,29 +8580,50 @@ function ringRefreshPendingSyncBanner() {
         el.className = 'ring-pending-sync-banner';
         el.id = id;
         el.setAttribute('role', 'status');
-        document.body.insertBefore(el, document.body.firstChild);
+        const homeAnchor = document.getElementById('ringPendingSyncBar');
+        if (homeAnchor) homeAnchor.after(el);
+        else {
+            const heading = document.querySelector('body > header, main > header, .page-wrap > header');
+            if (heading) heading.after(el);
+            else {
+                el.classList.add('ring-pending-sync-banner--below-ribbons');
+                document.body.prepend(el);
+            }
+        }
     }
+    document.body.classList.add('ring-has-pending-sync');
     var label = n
-        ? '<strong class="ring-pending-sync-banner__badge">未送信</strong> ' +
-          'サーバーに届いていない変更が <span class="ring-pending-sync-banner__n">' + n + '</span> 件あります。接続後に自動送信します。'
+        ? '<strong>未送信データが' + n + '件あります</strong><br>' +
+          (navigator.locks?.request ? '通信が途切れたため、入力内容をこの端末に保存しています。通信が復旧すると自動でサーバーへ保存されます。'
+              : 'この画面では安全に自動送信できないため、入力内容を端末に保持しています。')
         : null;
-    ringRenderPendingSyncBannerRow_(el, 'pending', label, 'ring-pending-sync-send', '今すぐ再送', function (btn) {
-                    btn.disabled = true;
-        flushRetryQueue({ resumeStopped: true }).finally(function () {
-                        btn.disabled = false;
-                        ringRefreshPendingSyncBanner();
-                        var left = getPendingRetryCount();
-                        if (typeof showToast === 'function') {
-                            showToast(left ? 'warning' : 'success',
-                                left ? '一部がまだサーバーに届いていません。通信状況をご確認ください。' : 'サーバーへの送信を試みました。');
-                        }
-                    });
-                });
-    var attnLabel = attn
-        ? '<strong class="ring-pending-sync-banner__badge">要確認</strong> ' +
-          '他の端末との食い違い・送信できないデータが <span class="ring-pending-sync-banner__n">' + attn + '</span> 件あります'
-        : null;
-    ringRenderPendingSyncBannerRow_(el, 'attention', attnLabel, 'ring-sync-attention-open', '確認する', function () {
+    ringRenderPendingSyncBannerRow_(el, 'pending', label, 'ring-pending-sync-send', '今すぐ再送', async function (btn) {
+        btn.dataset.sending = 'true';
+        btn.disabled = true;
+        btn.textContent = '送信中…';
+        try {
+            await ringRunManualRetry_({resumeStopped:true});
+        } finally {
+            delete btn.dataset.sending;
+            ringRefreshPendingSyncBanner();
+        }
+    });
+    const send = el.querySelector('#ring-pending-sync-send');
+    if (send) {
+        if (send.dataset.sending === 'true') send.textContent = '送信中…';
+        send.disabled = !navigator.locks?.request || send.dataset.sending === 'true';
+    }
+    const attention = attn && ringCollectSyncAttention_();
+    const reasons = attention ? [...new Set([
+        ...(attention.vehicles.length || attention.nicknames.length ? ['車両情報の競合'] : []),
+        ...attention.blocked.map(item => item.correctionPending || item.deliveryState === 'unknown' ? '保存結果未確認'
+            : /^DUPLICATE_/.test(item.blockedError || '') ? '重複候補'
+            : ringRetryQueueItemIsRegistrationSuppressed_(item) ? '登録拒否'
+            : /AUTH_|ROLE_DENIED|ACCESS_DENIED/.test(item.blockedError || '') ? '権限の確認' : '再送の確認')])].join('・') : '';
+    var attnLabel = attn ? '<strong>未送信データの保存確認</strong><br>' + escapeHtml(reasons) + ' ' + attn + '件' : null;
+    const recoveryLabel = attnLabel || (n
+        ? '未送信の内容はこの端末で確認・保存できます。' : null);
+    ringRenderPendingSyncBannerRow_(el, 'attention', recoveryLabel, 'ring-sync-attention-open', '確認する', function () {
         ringOpenSyncAttentionDialog_();
     });
 }
@@ -8232,9 +8663,11 @@ function ringCollectSyncAttention_(profile) {
         }
         if (car.nicknameConflict) out.nicknames.push(car);
     });
-    var q = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
+    var q = ringRetryQueueRead_();
     (Array.isArray(q) ? q : []).forEach(function (item) {
-        if (!ringRetryQueueItemIsBlocked_(item)) return;
+        if (item?.cancelledAt || ringIsPriorDayInspectionHold_(item)) return;
+        if (!ringRetryQueueItemIsBlocked_(item) && !ringRetryQueueLegacyRegistrationNeedsReview_(item) &&
+            !ringRetryQueueItemIsRegistrationSuppressed_(item)) return;
         if (!ringRetryQueueItemMayFlush_(item, profile)) return;
         if (item.blockedKind === 'conflict' && conflictVins[_normalize(item.payload && item.payload.vin)]) return;
         out.blocked.push(item);
@@ -8264,43 +8697,365 @@ function ringDescribeRetryQueueItem_(item) {
     return label + (d ? '（' + d + '）' : '') + (vin ? ' / 車台番号 ' + vin : '');
 }
 
+function ringRetryQueueReviewLabel_(item) {
+    if (ringRetryQueueItemIsRegistrationSuppressed_(item)) {
+        const code = item.serverRegistrationDenial;
+        const reason = code === 'OWNER_CLAIM_REQUIRED' ? 'オーナー確認が必要です。'
+            : code === 'LIMIT_REACHED' ? '登録台数の上限に達しました。'
+            : 'サーバーが車両登録を拒否しました。';
+        return '登録拒否・再送停止　' + reason;
+    }
+    if (ringRetryQueueLegacyRegistrationNeedsReview_(item)) {
+        return '確認待ち　旧版に登録拒否の印が残っています。再登録する場合は車両登録画面で確認してください。';
+    }
+    const code = item.blockedError || item.lastRetryError;
+    return (item.blockedKind === 'conflict' ? '競合　' : item.blockedKind ? '確認待ち　' : '未送信　') +
+        (ringGasPermanentErrorMessage_(code) || (code ? '保存状態を確認してください。' : 'サーバーへの保存が完了していません。'));
+}
+
+function ringRetryQueueReviewItem_(id, context) {
+    if (!context.token || !ringRequestContextIsCurrent_(context)) return null;
+    const profile = getCurrentProfile();
+    const item = ringRetryQueueRead_().find(row => ringResolveQueueItemId_(row) === id);
+    if (item?.cancelledAt || !ringRetryQueueItemMayFlush_(item, profile) || !ringRetryQueueBuildFlushContext_(item).ok) return null;
+    if (profile.shopId && !['master','staff','inspector'].includes(profile.role)) return null;
+    return item;
+}
+
+function ringRetryQueueExport_(item) {
+    // The report is local. Exclude credentials even if an older payload retained them.
+    const data = JSON.stringify({status:'未送信の端末内データ', reason:ringRetryQueueReviewLabel_(item),
+        action:item.action, queuedAt:item.queuedAt, payload:item.payload}, (key, value) =>
+        /^(authToken|claimToken|sessionToken|token|password|secret|apiKey|receipt)$/i.test(key) ? undefined : value, 2);
+    const url = URL.createObjectURL(new Blob([data], {type:'application/json;charset=utf-8'}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = '車のお薬手帳-未送信-' + new Date().toISOString().slice(0,10) + '.json';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function ringOpenRetryQueueItem_(id, context) {
+    const item = ringRetryQueueReviewItem_(id, context);
+    if (!item) return;
+    const p = item.payload || {};
+    const profile = getCurrentProfile();
+    const car = ringFindLocalVehicleByOwner_(String(p.vin || ''), profile);
+    const labels = {
+        e1:'エンジンオイル量', e2:'冷却水量', e3:'エンジン始動状態', e4:'異音確認', e5:'排気の色',
+        ba1:'バッテリー液量', ba2:'バッテリー端子', be1:'ベルト張り', be2:'ベルト損傷',
+        t1:'タイヤ空気圧', t2:'タイヤ亀裂・損傷', t3:'タイヤ摩耗', t4:'タイヤ溝深さ',
+        b1:'ブレーキ液量', b2:'ブレーキペダル', b3:'駐車ブレーキ',
+        l1:'前照灯', l2:'制動灯', l3:'方向指示器', l4:'尾灯・車幅灯', w1:'ワイパー', w2:'ウォッシャー液',
+        o1:'エアタンク', o2:'異臭', o3:'その他異常'
+    };
+    const checks = Object.entries(p.checks || p.userChecks || {});
+    const attachments = Object.keys(p).filter(key => /photo|image|attach/i.test(key) && p[key]);
+    const lines = [
+        ringRetryQueueReviewLabel_(item),
+        '対象車両　' + ([car && ringVehicleDisplayName_(car), p.vin].filter(Boolean).join(' / ') || '記録なし'),
+        '元の点検日　' + (p.date || p.inspectionDate || p.inspection_date || '記録なし'),
+        '走行距離　' + (p.mileage == null || p.mileage === '' ? '記録なし' : p.mileage + ' km'),
+        '点検項目と結果',
+        ...(checks.length ? checks.map(([key, value]) => (labels[key] || key) + '　' + value) : ['記録なし']),
+        'メモ　' + (p.memo || '記録なし'),
+        '添付情報　' + (attachments.length ? 'あり（保存ファイルに含みます）' : '記録なし')
+    ];
+    const choice = await ringShowChoiceDialog_({id:'ring-sync-item-detail',title:'この端末の未送信内容',context,
+        bodyHtml:'<p style="white-space:pre-wrap;overflow-wrap:anywhere">' + escapeHtml(lines.join('\n')) + '</p>',
+        choices:[{id:'save',label:'内容をファイルに保存'},{id:'close',label:'戻る'}]});
+    const current = ringRetryQueueReviewItem_(id, context);
+    if (choice === 'save' && current) ringRetryQueueExport_(current);
+}
+
+async function ringRunManualRetry_(opts) {
+    const context = ringCaptureRequestContext_();
+    let report;
+    try {
+        report = await flushRetryQueue(opts);
+    } catch (_) {
+        if (ringRequestContextIsCurrent_(context)) showToast('warning', '再送の結果を確定できません。端末の記録を確認してください。');
+        return;
+    }
+    if (!ringRequestContextIsCurrent_(context)) return;
+    const problem = {locks:'この環境では安全に再送できません。内容は端末に保持しています。',
+        busy:'別の画面で送信中です。',offline:'接続を確認してください。'};
+    if (!report?.results.length) {
+        showToast('info', problem[report?.unavailable] || '送信が完了した項目はありません。');
+        return;
+    }
+    const body = report.results.map(result => '<p>' + escapeHtml(result.label) + '　' +
+        escapeHtml(result.status) + (result.code && ringGasPermanentErrorMessage_(result.code)
+            ? '　' + escapeHtml(ringGasPermanentErrorMessage_(result.code)) : '') + '</p>').join('');
+    const title = report.results.every(result => result.status === '送信完了')
+        ? 'サーバーへの保存が完了しました' : 'サーバーへの保存結果';
+    await ringShowChoiceDialog_({id:'ring-sync-send-result',title,bodyHtml:body,context,
+        choices:[{id:'close',label:'閉じる'}]});
+    if (!report.duplicateLeft?.length || !ringRequestContextIsCurrent_(context)) return;
+    const left = report.duplicateLeft.filter(choice => ringRetryCanRequestCancellation_(ringRetryQueueReviewItem_(choice.id,context)));
+    if (!left.length) return;
+    const saved = report.results.filter(result => result.status === '送信完了').length;
+    const next = await ringShowChoiceDialog_({id:'ring-sync-duplicates-saved',title:'保存後の重複データ',context,
+        bodyHtml:'<p>選択した' + saved + '件の保存が完了しました。選択しなかった重複データ' + left.length + '件の登録をキャンセルしますか？</p>',
+        choices:[{id:'cancel',label:'残り' + left.length + '件の登録をキャンセルする'},
+            {id:'review',label:'内容を確認する'},{id:'close',label:'戻る'}]});
+    if (next === 'cancel') await ringConfirmRetryCancellation_(left,context);
+    if (next === 'review') await ringOpenSyncAttentionDialog_();
+}
+
+function ringWithRetryReviewLock_(context, work) {
+    if (!navigator.locks?.request) return Promise.resolve(null);
+    return navigator.locks.request('ring-retry-queue-send-v640', {ifAvailable:true}, lock =>
+        lock && ringRequestContextIsCurrent_(context) ? work() : null);
+}
+
+function ringRetryCancellationVerified_(item, verified) {
+    if (verified?.id !== ringResolveQueueItemId_(item)) return false;
+    return !item.correctionPending ? item.payload?.log_id === verified.request.log_id
+        : item.correctionPending === verified.expectedOld && verified.revision !== verified.expectedOld &&
+          item.duplicateResolution?.serverLogId === verified.request.log_id;
+}
+
+async function ringConfirmRetryCancellation_(choices, context, verified) {
+    const ok = await ringShowChoiceDialog_({id:'ring-sync-cancel-confirm',title:'登録キャンセルの確認',context,
+        bodyHtml:'<p>選択した' + choices.length + '件の未送信データの登録をキャンセルしますか？ サーバーに保存済みの記録は削除されません。</p>' +
+            '<p>サーバーで保存状態を確認する候補は、元の操作による後からの新規登録も停止します。</p>',
+        choices:[{id:'cancel',label:'登録をキャンセルする',danger:true},{id:'back',label:'戻る'}]});
+    if (ok !== 'cancel') return;
+    let count = null;
+    const reasons = new Set();
+    const requested = new Map(choices.map(choice => [choice.id,choice.item]));
+    try {
+        count = await ringWithRetryReviewLock_(context, async () => {
+            if (verified) {
+                const current = await sendToGAS_Safe('review_retry_record_v642r1',verified.request,{silentToast:true});
+                if (current.revision !== verified.revision) {
+                    reasons.add('保存済み記録が更新されました。比較し直してください。');
+                    return 0;
+                }
+            }
+            const checked = new Set();
+            for (const choice of choices) {
+                const item = ringRetryQueueReviewItem_(choice.id,context);
+                if (!item || ringRetrySelectionVersion_(item) !== choice.item) continue;
+                const verifiedCancel = ringRetryCancellationVerified_(item,verified);
+                const request = ringRetryRegistrationRequest_(item,verifiedCancel);
+                if (!request) {
+                    if (ringRetryCancellationRequiresServer_(item,verifiedCancel) || !(ringRetryCancelAllowed_(item) || verifiedCancel))
+                        reasons.add('この操作は安全に照会できないため保持しました。');
+                    continue;
+                }
+                try {
+                    let current = await ringGetRetryRegistrationState_(request);
+                    if (!current.registrationClosed) {
+                        if (!ringRequestContextIsCurrent_(context)) return 0;
+                        const another = current.state === 'not_found' && ringRetryQueueRead_().some(other => !other.cancelledAt &&
+                            ringResolveQueueItemId_(other) !== choice.id && ringRetryQueueItemMayFlush_(other,getCurrentProfile()) &&
+                            other.action === item.action && _normalize(other.payload?.vin) === _normalize(request.vin) &&
+                            other.payload?.log_id === request.log_id && requested.get(ringResolveQueueItemId_(other)) !== ringRetrySelectionVersion_(other));
+                        if (another) {
+                            reasons.add('同じ操作IDの候補が残っています。登録を停止する場合は、同じ操作IDの候補をすべて選んでください。');
+                            continue;
+                        }
+                        current = await ringGetRetryRegistrationState_(request,true);
+                    }
+                    if (current.registrationClosed) checked.add(choice.id);
+                } catch (error) { reasons.add(ringRetryRegistrationFailure_(error)); }
+            }
+            return ringWithRetryQueueWrite_(() => {
+                if (!ringRequestContextIsCurrent_(context)) return 0;
+                const rows = ringRetryQueueRead_();
+                const targets = rows.filter(item => {
+                    const id = ringResolveQueueItemId_(item);
+                    if (item.cancelledAt || requested.get(id) !== ringRetrySelectionVersion_(item) || !ringRetryQueueBuildFlushContext_(item).ok) return false;
+                    const verifiedCancel = ringRetryCancellationVerified_(item,verified);
+                    return ringRetryCancellationRequiresServer_(item,verifiedCancel) ? checked.has(id) : ringRetryCancelAllowed_(item) || verifiedCancel;
+                });
+                for (const item of targets) {
+                    item.cancelledAt = new Date().toISOString();
+                    ringRetryQueueMarkBlocked_(item,'RETRY_CANCELLED_BY_USER','cancelled');
+                }
+                if (targets.length) ringRetryQueueWrite_(rows);
+                return targets.length;
+            });
+        });
+    } catch (error) { reasons.add(ringRetryRegistrationFailure_(error)); }
+    if (!ringRequestContextIsCurrent_(context)) return;
+    ringRefreshPendingSyncBanner();
+    if (count === choices.length) showToast('success', count + '件の登録をキャンセルしました。');
+    else {
+        const fallback = !navigator.locks?.request ? 'この環境では安全にキャンセルできないため保持しています。' : count === null
+            ? '別の画面で送信または確認中です。処理が終わってからお試しください。'
+            : '内容や状態が変わった記録は保持しています。開き直して確認してください。';
+        showToast('warning', (count ? count + '件をキャンセルしました。' : '') + (Array.from(reasons).join(' ') || fallback));
+    }
+}
+
+async function ringGetRetryRegistrationState_(request, close = false) {
+    const receipt = await sendToGAS_Safe('retry_registration_state_v642r3',{...request,close},{silentToast:true});
+    if (receipt.operationId !== request.log_id || !['saved','not_found','closed'].includes(receipt.state) ||
+        typeof receipt.registrationClosed !== 'boolean' ||
+        receipt.state !== 'saved' && receipt.registrationClosed !== (receipt.state === 'closed') ||
+        close && !receipt.registrationClosed)
+        throw new Error('RETRY_REGISTRATION_STATE_UNKNOWN');
+    return receipt;
+}
+
+function ringRetryRegistrationFailure_(error) {
+    const reason = String(error?.message || '');
+    if (/AUTH_|ROLE_DENIED|ACCESS_DENIED|VEHICLE_NOT_REGISTERED/.test(reason)) return '現在のアカウントでは照会できないため、端末の記録を保持しています。';
+    if (/不明なアクション|UNKNOWN_ACTION/.test(reason)) return '接続先が登録状態の照会に未対応のため、端末の記録を保持しています。';
+    if (reason === 'RETRY_RECORD_SCOPE_UNCONFIRMED') return '店舗の保存済み整備記録との対応を確認できないため、端末の候補を保持しています。';
+    if (/NETWORK_ERROR|REQUEST_TIMEOUT|OFFLINE|HTTP_/.test(reason)) return '通信が途切れて登録状態を確認できませんでした。端末の記録は保持しています。';
+    return 'サーバーと端末の状態を確定できませんでした。端末の記録は保持しています。';
+}
+
+async function ringInspectRetryRegistration_(id, context) {
+    const item = ringRetryQueueReviewItem_(id,context);
+    const request = ringRetryRegistrationRequest_(item);
+    if (!request) return;
+    let receipt;
+    try { receipt = await ringGetRetryRegistrationState_(request); }
+    catch (error) {
+        if (ringRequestContextIsCurrent_(context)) showToast('warning',ringRetryRegistrationFailure_(error));
+        return;
+    }
+    if (!ringRequestContextIsCurrent_(context)) return;
+    const descriptions = {saved:receipt.registrationClosed ? '保存済み記録があり、同じ操作の新規登録は停止済みです。保存済み記録はそのまま残ります。'
+        : '同じ操作IDの記録が保存済みです。候補をキャンセルすると保存済み記録を保持し、同じ操作による後からの新規登録を停止します。',
+        closed:'この操作はサーバーで登録停止済みです。端末の候補をキャンセルできます。',
+        not_found:'この操作IDの保存済み記録は確認できませんでした。キャンセルする場合は、サーバーで元の操作の登録を停止してから端末の候補を取り消します。'};
+    const choice = await ringShowChoiceDialog_({id:'ring-sync-registration-state',title:'サーバーの登録状態',context,
+        bodyHtml:'<p>'+escapeHtml(descriptions[receipt.state])+'</p>',choices:[
+            ...(navigator.locks?.request ? [{id:'cancel',label:'この候補の登録をキャンセル'}] : []),{id:'close',label:'戻る'}]});
+    if (choice === 'cancel') await ringConfirmRetryCancellation_([{id,item:ringRetrySelectionVersion_(item)}],context);
+}
+
+function ringRetryRecordSummary_(p) {
+    return [p.date ? '記録日　' + p.date : '', p.createdAt ? '端末入力日時　' + p.createdAt : '',
+        p.mileage != null && p.mileage !== '' ? '走行距離　' + p.mileage + ' km' : '', p.title || '', p.parts || '', p.memo || '',
+        p.works?.length ? '作業内容　' + JSON.stringify(p.works) : '',
+        p.partsItems?.length ? '交換部品　' + JSON.stringify(p.partsItems) : '',
+        p.nextShaken ? '次回車検　' + p.nextShaken : '',
+        p.checks || p.userChecks ? '点検結果　' + Object.entries(p.checks || p.userChecks).map(([key,value]) => key + ' ' + value).join('、') : '',
+        p.hasPhoto || p.photoUrl || p.partsPhoto ? '写真あり' : ''].filter(Boolean).join('\n');
+}
+
+async function ringCompareRetryRecord_(id, context) {
+    const item = ringRetryQueueReviewItem_(id,context);
+    if (!item || !['save_inspection','log'].includes(item.action)) return;
+    const p = item.payload;
+    const winner = item.duplicateResolution;
+    const request = {kind:item.action,vin:p.vin,log_id:winner?.serverLogId || p.log_id,date:winner?.date || p.date};
+    const version = ringRetrySelectionVersion_(item);
+    let snapshot;
+    try { snapshot = await sendToGAS_Safe('review_retry_record_v642r1',request,{silentToast:true}); }
+    catch (_) {
+        if (ringRequestContextIsCurrent_(context)) showToast('warning',winner && !winner.serverLogId
+            ? '以前の版では保存済み候補のIDが記録されていません。候補の「登録状態を照会」で、候補自身の操作IDを確認できます。'
+            : '保存済み記録を確認できません。通信と閲覧権限を確認してください。端末の内容は保持しています。');
+        return;
+    }
+    if (!ringRequestContextIsCurrent_(context)) return;
+    const canCorrect = snapshot.editable && winner?.serverLogId && !item.correctionPending &&
+        snapshot.record.date === p.date && navigator.locks?.request;
+    const why = item.correctionPending ? '前回の訂正結果を確認できていません。表示中のサーバー記録を確認してください。'
+        : !winner?.serverLogId ? '以前の版で保存された候補の対応を確認できないため、この画面から訂正できません。'
+        : snapshot.record.date !== p.date ? '記録の日付が異なるため訂正できません。'
+        : snapshot.reason ? ringGasPermanentErrorMessage_(snapshot.reason) || '現在の権限または編集期間では訂正できません。' : '';
+    const choices = [{id:'close',label:'戻る'}];
+    if (canCorrect) choices.unshift({id:'correct',label:'この内容で保存済み記録を訂正',primary:true});
+    const correctionResultKnown = typeof item.correctionPending === 'string' && snapshot.revision !== item.correctionPending;
+    if (navigator.locks?.request && (correctionResultKnown || !item.correctionPending && (ringRetryCancelAllowed_(item) || p.log_id === request.log_id)))
+        choices.splice(-1,0,{id:'cancel',label:'未送信候補の登録をキャンセル'});
+    const choice = await ringShowChoiceDialog_({id:'ring-sync-compare',title:'保存済み記録との比較',context,reviewLayout:true,
+        bodyHtml:'<h3>サーバーに保存済み</h3><p class="ring-queue-review-detail">'+escapeHtml(ringRetryRecordSummary_(snapshot.record))+
+            '</p><h3>端末に残っている候補</h3><p class="ring-queue-review-detail">'+escapeHtml(ringRetryRecordSummary_(p))+'</p>'+
+            (why ? '<p>'+escapeHtml(why)+'</p>' : '<p>訂正すると、保存済みの1件にこの候補の内容を反映します。</p>'), choices});
+    if (choice === 'cancel') return ringConfirmRetryCancellation_([{id,item:version}],context,{id,request,revision:snapshot.revision,
+        expectedOld:correctionResultKnown ? item.correctionPending : null});
+    if (choice !== 'correct') return;
+    const confirmed = await ringShowChoiceDialog_({id:'ring-sync-correct-confirm',title:'訂正の確認',context,
+        bodyHtml:'<p>表示した候補で保存済み記録を訂正しますか？ 記録日は維持されます。</p>',
+        choices:[{id:'confirm',label:'訂正する',primary:true},{id:'close',label:'戻る'}]});
+    if (confirmed !== 'confirm') return;
+    const patch = {...p, vin:request.vin, log_id:request.log_id, originalLogId:request.log_id,
+        expectedRevision:snapshot.revision, removePhoto:false};
+    const action = item.action === 'log' ? 'correct_retry_log_v642r1' : 'correct_retry_daily_v642r1';
+    const update = (pending, cancelled) => ringWithRetryQueueWrite_(() => {
+        const live = ringRetryQueueReviewItem_(id,context);
+        if (!live || ringRetrySelectionVersion_(live) !== version) return false;
+        live.correctionPending = pending;
+        if (cancelled) {
+            live.cancelledAt = new Date().toISOString();
+            ringRetryQueueMarkBlocked_(live,'RETRY_CANCELLED_BY_USER','cancelled');
+        }
+        ringRetryQueueWrite_(ringRetryQueueRead_());
+        return true;
+    });
+    let result;
+    try {
+        result = await ringWithRetryReviewLock_(context, async () => {
+            const current = ringRetryQueueReviewItem_(id,context);
+            if (!current || current.correctionPending || !await update(snapshot.revision,false) || !ringRequestContextIsCurrent_(context)) return '';
+            try {
+                const response = await sendToGAS_Safe(action,patch,{silentToast:true});
+                if (response.log_id !== request.log_id || !await update(false,true)) return '';
+                return '保存済み記録を訂正しました。';
+            } catch (error) {
+                if (error.gasResponse && /CONFLICT|MISMATCH|DENIED|EXPIRED|EDIT_|NOT_FOUND|不明なアクション/.test(error.message)) await update(false,false);
+                return ringGasPermanentErrorMessage_(error.message) || (error.message === 'REVIEW_RECORD_CONFLICT'
+                    ? '保存済み記録が変更されました。比較し直してください。' : '訂正を確認できません。候補は端末に保持しています。');
+            }
+        });
+    } catch (_) { /* keep the uncertain marker */ }
+    if (!ringRequestContextIsCurrent_(context)) return;
+    ringRefreshPendingSyncBanner();
+    showToast(result === '保存済み記録を訂正しました。' ? 'success' : 'warning',result || '現在の保存状態を確認できません。候補は端末に保持しています。');
+}
+
 /** 利用者が明示的に選んだときだけ再送キューから外す（端末内の記録は残す） */
 function ringDiscardRetryQueueItem_(queueItemId, profile) {
-    profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var q = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
-    if (!Array.isArray(q)) return false;
-    var removed = [];
-    var next = q.filter(function (item) {
-        if (ringResolveQueueItemId_(item) !== String(queueItemId)) return true;
-        if (!ringRetryQueueItemMayFlush_(item, profile)) return true;
-        removed.push(item);
-        return false;
+    return ringWithRetryQueueWrite_(() => {
+        profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
+        var q = ringRetryQueueRead_();
+        if (!Array.isArray(q)) return false;
+        var removed = [];
+        var next = q.filter(function (item) {
+            if (ringResolveQueueItemId_(item) !== String(queueItemId)) return true;
+            if (!ringRetryQueueItemMayFlush_(item, profile)) return true;
+            removed.push(item);
+            return false;
+        });
+        if (!removed.length) return false;
+        ringRetryQueueWrite_(next);
+        return true;
     });
-    if (!removed.length) return false;
-    ringVoidRetryQueueItems_(removed);
-    localStorage.setItem(DB_RETRY_QUEUE, JSON.stringify(next));
-    return true;
 }
 
 /** 保留中の送信を 1 回だけ再送対象に戻す（再び失敗すれば再度保留） */
 function ringReleaseBlockedRetryItems_(items, profile) {
-    profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-    var ids = {};
-    (items || []).forEach(function (it) { ids[ringResolveQueueItemId_(it)] = true; });
-    var q = safeJsonParse(localStorage.getItem(DB_RETRY_QUEUE), []);
-    if (!Array.isArray(q)) return;
-    q.forEach(function (item) {
-        if (!item || !ids[ringResolveQueueItemId_(item)]) return;
-        if (item.registrationDenied) return;
-        if (!ringRetryQueueItemMayFlush_(item, profile)) return;
-        ringEnsureQueueItemId_(item, profile);
-        delete item.blockedKind;
-        delete item.blockedError;
-        delete item.retryStoppedAt;
-        item.retryStopped = false;
-        item.retryCount = 0;
+    return ringWithRetryQueueWrite_(() => {
+        profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
+        var ids = {};
+        (items || []).forEach(function (it) { ids[ringResolveQueueItemId_(it)] = true; });
+        var q = ringRetryQueueRead_();
+        if (!Array.isArray(q)) return;
+        q.forEach(function (item) {
+            if (!item || !ids[ringResolveQueueItemId_(item)]) return;
+            if (!ringRetryQueueItemMayFlush_(item, profile)) return;
+            if (!ringRetryQueueItemCanRelease_(item)) return;
+            ringEnsureQueueItemId_(item, profile);
+            delete item.blockedKind;
+            delete item.blockedError;
+            delete item.retryStoppedAt;
+            item.retryStopped = false;
+            item.retryCount = 0;
+        });
+        ringRetryQueueWrite_(q);
     });
-    localStorage.setItem(DB_RETRY_QUEUE, JSON.stringify(q));
 }
 
 function ringApplyVehicleServerSnapshot_(car, snap) {
@@ -8336,7 +9091,7 @@ async function ringResolveVehicleConflictUseServer_(vin, profile) {
     delete car.vehicleConflict;
     list[i] = car;
     localStorage.setItem(DB_VEHICLES, JSON.stringify(list));
-    ringAbandonRetryQueueForVehicleOwner_(vin, profile);
+    await ringAbandonRetryQueueForVehicleOwner_(vin, profile);
     if (typeof syncVehiclesFromServer === 'function' && !ringIsDemoGasOffline_()) {
         try { await syncVehiclesFromServer(); } catch (eSync) { /* オフライン時は次回同期で取得 */ }
     }
@@ -8361,7 +9116,7 @@ async function ringResolveVehicleConflictKeepLocal_(vin, profile, choices) {
             conflicts: prep.conflicts || []
         };
     }
-    ringAbandonRetryQueueForVehicleOwner_(vin, profile);
+    await ringAbandonRetryQueueForVehicleOwner_(vin, profile);
     return await updateVehicle({ vin: car.vin });
 }
 
@@ -8399,11 +9154,11 @@ function ringShowChoiceDialog_(opts) {
             return '<button type="button" class="' + cls + '" data-choice="' + escapeHtml(String(c.id)) + '">' +
                 escapeHtml(String(c.label)) + '</button>';
         }).join('');
-        var html = '<div class="ring-save-confirm" id="' + id + '" role="dialog" aria-modal="true">' +
+        var html = '<div class="ring-save-confirm' + (opts.reviewLayout ? ' ring-sync-review-dialog' : '') + '" id="' + id + '" role="dialog" aria-modal="true" aria-labelledby="'+id+'-title">' +
             '<div class="ring-save-confirm__backdrop"></div>' +
             '<div class="ring-save-confirm__card" style="overflow-y:auto">' +
-            '<div class="ring-save-confirm__title">' + escapeHtml(opts.title || '確認') + '</div>' +
-            (opts.bodyHtml || '') +
+            '<div class="ring-save-confirm__title" id="'+id+'-title">' + escapeHtml(opts.title || '確認') + '</div>' +
+            (opts.reviewLayout ? '<div class="ring-sync-review-form">'+(opts.bodyHtml || '')+'</div>' : (opts.bodyHtml || '')) +
             '<div class="ring-save-confirm__actions" style="flex-wrap:wrap">' + btns + '</div>' +
             '</div></div>';
         document.body.insertAdjacentHTML('beforeend', html);
@@ -8418,8 +9173,17 @@ function ringShowChoiceDialog_(opts) {
             : function () {};
         function finish(val) {
             detachVv();
+            for (const event of ['storage','pagehide','ring-auth-context-changed']) {
+                window.removeEventListener(event, closeIfStale);
+            }
             if (el && el.parentNode) el.remove();
             resolve(val);
+        }
+        function closeIfStale(event) {
+            if (event.type === 'pagehide' || !ringRequestContextIsCurrent_(opts.context)) finish(null);
+        }
+        if (opts.context) for (const event of ['storage','pagehide','ring-auth-context-changed']) {
+            window.addEventListener(event, closeIfStale);
         }
         el.addEventListener('click', function (ev) {
             var t = ev.target && ev.target.closest ? ev.target.closest('[data-choice]') : null;
@@ -8429,6 +9193,7 @@ function ringShowChoiceDialog_(opts) {
     }
             if (ev.target && ev.target.classList && ev.target.classList.contains('ring-save-confirm__backdrop')) finish(null);
         });
+        if (typeof opts.onOpen === 'function') opts.onOpen(el);
     });
 }
 
@@ -8573,91 +9338,138 @@ async function ringShowVehicleConflictDialog_(vin) {
 }
 
 async function ringOpenSyncAttentionDialog_() {
-    var profile = typeof getCurrentProfile === 'function' ? getCurrentProfile() : null;
-    for (var guard = 0; guard < 30; guard++) {
-        var a = ringCollectSyncAttention_(profile);
-        var total = a.vehicles.length + a.nicknames.length + a.blocked.length;
-        if (!total) break;
-        if (total === 1 && a.vehicles.length === 1) {
-            await ringShowVehicleConflictDialog_(a.vehicles[0].vin);
-            break;
-        }
-        var p = 'class="ring-save-confirm__lead" style="margin:0 0 6px;white-space:pre-line"';
-        var btn = 'class="ring-save-confirm__btn ring-save-confirm__btn--secondary" style="margin:0 6px 12px 0"';
-        var body = '';
-        a.vehicles.forEach(function (car) {
-            body += '<p ' + p + '>' + escapeHtml('「' + ringVehicleDisplayName_(car) + '」は他の端末で先に更新されています。この端末の変更は未送信です。') + '</p>' +
-                '<button type="button" ' + btn + ' data-choice="vehicle:' + escapeHtml(String(car.vin)) + '">内容を確認</button>';
-        });
-        a.nicknames.forEach(function (car) {
-            var nc = car.nicknameConflict;
-            body += '<p ' + p + '>' + escapeHtml('ニックネームが別の端末で「' + (nc.server || '（なし）') +
-                '」に変更されていたため、この端末で入力した「' + (nc.local || '（なし）') + '」は保存されていません。') + '</p>' +
-                '<button type="button" ' + btn + ' data-choice="nick-local:' + escapeHtml(String(car.vin)) + '">この端末の名前で保存</button>' +
-                '<button type="button" ' + btn + ' data-choice="nick-server:' + escapeHtml(String(car.vin)) + '">今の名前のままにする</button>';
-        });
-        a.blocked.forEach(function (item) {
-            var why = ringGasPermanentErrorMessage_(item.blockedError) || '送信できませんでした';
-            body += '<p ' + p + '>' + escapeHtml(ringDescribeRetryQueueItem_(item) + '\n' + why) + '</p>' +
-                '<button type="button" ' + btn + ' data-choice="discard:' + escapeHtml(ringResolveQueueItemId_(item)) + '">送信を取りやめる</button>';
-        });
-        var choices = [];
-        if (a.blocked.length) choices.push({ id: 'retry-blocked', label: '保留中の送信をもう一度試す' });
-        choices.push({ id: 'close', label: '閉じる' });
-        var ch = await ringShowChoiceDialog_({
-            id: 'ring-sync-attention',
-            title: '確認が必要なデータ',
-            bodyHtml: body,
-            choices: choices
-        });
-        if (!ch || ch === 'close') break;
-        var sep = ch.indexOf(':');
-        var act = sep < 0 ? ch : ch.slice(0, sep);
-        var arg = sep < 0 ? '' : ch.slice(sep + 1);
-        if (act === 'vehicle') {
-            await ringShowVehicleConflictDialog_(arg);
-        } else if (act === 'nick-local' || act === 'nick-server') {
-            var nr = await ringResolveNicknameConflict_(arg, act === 'nick-local', profile);
-            if (typeof showToast === 'function' && act === 'nick-local') {
-                if (nr && nr.success) showToast('success', 'ニックネームを保存しました');
-                else if (nr && nr.queued) showToast('info', '未送信です。接続後に送信します。');
-                else if (!(nr && nr.conflict)) showToast('error', 'ニックネームを保存できませんでした');
-            }
-        } else if (act === 'discard') {
-            var okDrop = typeof showRingConfirm === 'function'
-                ? await showRingConfirm({
-                    title: '送信を取りやめますか？',
-                    message: 'この端末内の記録は残りますが、サーバーには送信されません。',
-                    okLabel: '取りやめる',
-                    cancelLabel: '戻る',
-                    danger: true
-                })
-                : true;
-            if (okDrop) ringDiscardRetryQueueItem_(arg, profile);
-        } else if (act === 'retry-blocked') {
-            ringReleaseBlockedRetryItems_(a.blocked, profile);
-            await flushRetryQueue();
-            var stillBlocked = ringCollectSyncAttention_(profile).blocked.length;
-            if (typeof showToast === 'function') {
-                showToast(stillBlocked ? 'warning' : 'success',
-                    stillBlocked ? '送信できないデータが残っています。内容をご確認ください。' : '送信しました。');
-            }
-        }
-        try { ringRefreshPendingSyncBanner(); } catch (eLoop) { /* ignore */ }
+    const profile = getCurrentProfile();
+    const context = ringCaptureRequestContext_();
+    if (!context.token) return;
+    const state = ringCollectSyncAttention_(profile);
+    const queue = ringRetryQueueRead_().filter(item => ringRetryQueueItemMayFlush_(item, profile) &&
+        ringRetryQueueReviewItem_(ringResolveQueueItemId_(item),context));
+    const groups = ringRetryDuplicateGroups_(queue,profile);
+    const rows = queue;
+    if (!rows.length && !state.vehicles.length && !state.nicknames.length) return;
+    const byVehicle = new Map();
+    for (const item of rows) {
+        const vin = _normalize(item.payload?.vin) || '車台番号未記録';
+        if (!byVehicle.has(vin)) byVehicle.set(vin,[]);
+        byVehicle.get(vin).push(item);
     }
-    try { ringRefreshPendingSyncBanner(); } catch (eEnd) { /* ignore */ }
+    const selected = Object.create(null);
+    const selections = new Map();
+    const canCompare = item => ['save_inspection','log'].includes(item.action) &&
+        !!(item.duplicateResolution?.serverLogId || item.payload?.log_id) &&
+        (item.blockedError === 'DUPLICATE_NOT_SELECTED' || item.deliveryState === 'unknown' || item.correctionPending);
+    const canSave = item => !item.correctionPending && (ringRetryQueueCanSelect_(item,groups.get(ringResolveQueueItemId_(item))) ||
+        ringRetryQueueItemCountsAsPending_(item,profile) && !groups.has(ringResolveQueueItemId_(item)));
+    const wrap = '<div class="ring-queue-review-row">';
+    let body = '<p>通信異常により保存できなかった記録が残っています。内容を確認し、登録するかキャンセルするかを選択してください。</p>';
+    if (groups.size) body += '<p>重複候補を保存するときは、同じ組から1件を選んでください。</p>';
+    if (rows.some(item => item.blockedError === 'DUPLICATE_NOT_SELECTED')) body += '<p>別の候補が保存済みの記録は、比較して訂正するか、残った候補の登録をキャンセルできます。</p>';
+    if (!navigator.locks?.request) body += '<p>この画面では安全に再送できません。内容はこの端末で確認・保存できます。</p>';
+    for (const [vin, items] of byVehicle) {
+        const car = ringFindLocalVehicleByOwner_(vin,profile);
+        const plate = car?.number || (car?.plateSuffix ? ringFormatPlateSuffixDisplay_(car.plateSuffix) : '');
+        body += '<section class="ring-queue-review-vehicle"><h3>' + escapeHtml(
+            [car && ringVehicleDisplayName_(car),plate,vin].filter(Boolean).join(' / ')) + '</h3>';
+        for (const item of items) {
+            const id = ringResolveQueueItemId_(item), group = groups.get(id);
+            const p = item.payload || {};
+            selections.set(id,item);
+            const title = ringDescribeRetryQueueItem_(item).split(' / 車台番号 ')[0];
+            body += wrap;
+            body += '<label class="ring-queue-review-select"><input type="checkbox" value="' +
+                escapeHtml(id) + '"> ' + escapeHtml(title) + '</label>';
+            const reason = item.duplicateChoiceId && group
+                ? (item.duplicateChoiceId === id ? '先に選択した記録です。サーバーへの保存結果を確認するため、この記録を再送できます。'
+                    : '先に選択した記録の保存結果を確認するまで、この候補は送信しません。')
+                : group ? '重複候補' : item.correctionPending || item.deliveryState === 'unknown'
+                    ? '保存結果未確認' : item.blockedKind ? ringRetryQueueReviewLabel_(item) : '送信待ち';
+            body += '<p>' + escapeHtml(reason) + '</p>';
+            if (!p.createdAt && item.queuedAt) body += '<p>端末保存日時　' + escapeHtml(item.queuedAt) + '</p>';
+            if (canCompare(item)) body += '<button type="button" class="ring-save-confirm__btn ring-save-confirm__btn--secondary" data-choice="compare:'+
+                escapeHtml(id)+'">保存済み記録と比較する</button>';
+            if (ringRetryRegistrationRequest_(item)) body += '<button type="button" class="ring-save-confirm__btn ring-save-confirm__btn--secondary" data-choice="inspect:'+
+                escapeHtml(id)+'">登録状態を照会</button>';
+            body += '<details><summary>記録の詳細</summary><p class="ring-queue-review-detail">' + escapeHtml(ringRetryRecordSummary_(p)) + '</p>';
+            const photo = p.photoUrl || p.partsPhoto;
+            if (typeof photo === 'string' && /^data:image\/(jpeg|png|webp);base64,[a-z0-9+/=]+$/i.test(photo)) {
+                body += '<img alt="端末に保存された添付写真" loading="lazy" class="ring-queue-review-photo" src="' + photo + '">';
+            } else if (photo) body += '<p>添付情報あり</p>';
+            body += '<button type="button" class="ring-save-confirm__btn ring-save-confirm__btn--secondary" data-choice="review:' +
+                escapeHtml(id) + '">予備機能：ファイルに保存</button></details></div>';
+        }
+        body += '</section>';
+    }
+    if (navigator.locks?.request) {
+        for (const car of state.vehicles) body += '<p><button type="button" data-choice="vehicle:' +
+            escapeHtml(car.vin) + '">車両情報の競合を確認 ' + escapeHtml(car.vin) + '</button></p>';
+        for (const car of state.nicknames) body += '<p>' + escapeHtml('ニックネームの競合 ' + car.vin) +
+            '　<button type="button" data-choice="nick-local:' + escapeHtml(car.vin) + '">端末の名前で保存</button>' +
+            '　<button type="button" data-choice="nick-server:' + escapeHtml(car.vin) + '">サーバーの名前を使う</button></p>';
+    }
+    const choices = [{id:'save-selected',label:'選択した0件をサーバーへ保存',primary:true},
+        {id:'cancel-selected',label:'選択した0件の登録をキャンセル'},{id:'close',label:'戻る'}];
+    const choice = await ringShowChoiceDialog_({id:'ring-sync-attention',title:'未送信データの保存確認',context,bodyHtml:body,choices,
+        reviewLayout:true,
+        onOpen(dialog) {
+            const save = dialog.querySelector('[data-choice="save-selected"]');
+            const cancel = dialog.querySelector('[data-choice="cancel-selected"]');
+            save.disabled = cancel.disabled = true;
+            dialog.addEventListener('change',event => {
+                const box = event.target;
+                const item = selections.get(box.value);
+                if (!item) return;
+                if (box.checked) selected[box.value] = {id:box.value,item:ringRetrySelectionVersion_(item),group:ringRetryGroupVersion_(groups.get(box.value))};
+                else delete selected[box.value];
+                const ids = Object.keys(selected);
+                const count = ids.length;
+                const onePerGroup = ids.every(id => !(groups.get(id) || []).some(other =>
+                    ringResolveQueueItemId_(other) !== id && Object.hasOwn(selected,ringResolveQueueItemId_(other))));
+                const compareInstead = count === 1 && selections.get(ids[0])?.blockedError === 'DUPLICATE_NOT_SELECTED' && canCompare(selections.get(ids[0]));
+                save.textContent = compareInstead ? '保存済み記録と比較する' : '選択した' + count + '件をサーバーへ保存';
+                cancel.textContent = '選択した' + count + '件の登録をキャンセル';
+                save.disabled = !navigator.locks?.request || !count || (!compareInstead && (!onePerGroup || !ids.every(id => canSave(selections.get(id)))));
+                cancel.disabled = !navigator.locks?.request || !count || !ids.every(id => ringRetryCanRequestCancellation_(selections.get(id)));
+            });
+        }
+    });
+    if (!choice || choice === 'close' || !ringRequestContextIsCurrent_(context)) return;
+    const split = choice.indexOf(':');
+    const ids = Object.keys(selected);
+    if (choice === 'save-selected' && ids.length === 1 && selections.get(ids[0])?.blockedError === 'DUPLICATE_NOT_SELECTED')
+        await ringCompareRetryRecord_(ids[0],context);
+    else if (choice === 'save-selected' && ids.length) await ringRunManualRetry_({selected});
+    else if (choice === 'cancel-selected' && ids.length) await ringConfirmRetryCancellation_(Object.values(selected),context);
+    else if (choice.startsWith('compare:')) await ringCompareRetryRecord_(choice.slice(split+1),context);
+    else if (choice.startsWith('inspect:')) await ringInspectRetryRegistration_(choice.slice(split+1),context);
+    else if (choice.startsWith('review:')) await ringOpenRetryQueueItem_(choice.slice(split+1),context);
+    else if (choice.startsWith('vehicle:')) await ringShowVehicleConflictDialog_(choice.slice(split+1));
+    else if (/^nick-(local|server):/.test(choice)) {
+        await ringResolveNicknameConflict_(choice.slice(split+1),choice.startsWith('nick-local:'),profile);
+    }
+    if (ringRequestContextIsCurrent_(context)) ringRefreshPendingSyncBanner();
 }
 
 if (typeof window !== 'undefined') {
     window.addEventListener('online', () => {
-        flushRetryQueue().finally(function () {
+        flushRetryQueue({resumeStopped:true}).catch(() => {}).finally(function () {
             try { ringRefreshPendingSyncBanner(); } catch (eOn) { /* ignore */ }
         });
     });
     window.addEventListener('load', () => {
-        if (navigator.onLine) flushRetryQueue();
+        if (navigator.onLine) flushRetryQueue().catch(() => {});
         try { ringRefreshPendingSyncBanner(); } catch (eB) { /* ignore */ }
     });
+    window.addEventListener('pageshow', event => {
+        if (event.persisted && ringShouldAttachPendingSyncBanner()) ringRefreshPendingSyncBanner();
+    });
+    window.addEventListener('storage', event => {
+        if (ringShouldAttachPendingSyncBanner() && (event.key === null || event.key === DB_RETRY_QUEUE ||
+            event.key === RING_RETRY_ACTIVE_KEY || event.key.startsWith(RING_RETRY_INBOX_PREFIX)))
+            ringRefreshPendingSyncBanner();
+    });
+    window.setInterval(() => {
+        if (!document.hidden && navigator.onLine && getPendingRetryCount()) flushRetryQueue().catch(() => {});
+    }, 30000);
     if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', () => {
             if (!document.hidden && navigator.onLine) {
