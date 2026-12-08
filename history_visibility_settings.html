@@ -4,10 +4,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>整備履歴の公開設定｜車のお薬手帳</title>
-  <link rel="stylesheet" href="common.css?v=20261201-v642r3" integrity="sha256-GtIALcw/uOQ0LP9Fk2JnuVOPMMxlng/ZDzQHQP+OI1E= sha256-JMKtCMAMJsfKQl93cVmakXrqqCbcK6OmGY/YfjGxDYU=">
-  <script src="app.js?v=20261201-v642r3" integrity="sha256-qxaXCf2ADaYZ9Q8UR6Okjbokaol9iRs3Np+0AxMuQNI= sha256-nY97MZ/OD7+HOQGmAp95eMCyzMstUWpIvjsKYJEpYKg="></script>
-  <script src="owner-platform.js?v=20261201-v642r3" integrity="sha256-9NMxbN/nLqDtbnU61091juoQouSv3egfSKXP+W/svSk= sha256-mcbxkbvK1YuwqASWD5iBdNV39empv7e0QH4E3FLqWXk="></script>
-  <script src="owner-platform-ui.js?v=20261201-v642r3" integrity="sha256-ByH0fhs7cvQWcZ7OYwlun4q5JQIYz9xkAe5+2/dJyUU= sha256-YsCh6oItrl5TYLlhMAAYFx0hcVi1MquxuP6rBvi0gRk="></script>
+  <link rel="stylesheet" href="common.css?v=20261208-v68r9" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
+  <script src="app.js?v=20261208-v68r9" integrity="sha256-NKrNAC6O844o7oftFcGkLGfhsX6CWX1/Ht0735RIVFw= sha256-dvKH7Xe4tlDpvkWwyQMHunHuIspzfHGw7J5VRoSpHYk="></script>
+  <script src="ring-vehicle-sync.js?v=20261208-v68r9" integrity="sha256-OQO3IIydMnaTqSPWytI6VgNNLKfCORq9teIxix3hqAQ= sha256-vvB/d90Bni3aWSHisSU8pn1rB0FwJoLebRLqqa+cgTQ=" defer></script>
+  <script src="owner-platform.js?v=20261208-v68r9" integrity="sha256-pVDihen6uQ8UCRJc1onZON265llESVZwHBbK8wTkPeM= sha256-TT01wpxdLyIyV1gd8OGJDrsjDZumDKGe/skXK59H+64="></script>
+  <script src="owner-platform-ui.js?v=20261208-v68r9" integrity="sha256-EcIhWdinmjTR/BajLC7LF+6xmiVG1xXE91hB4s3meLA= sha256-aakPiuQc4iNIiN6htemj9o33z/wT9Jn4Og1V/j6M5mk="></script>
   <style>
     .hvs-section { margin-bottom: 20px; }
     .hvs-section h2 { font-size: 15px; margin: 0 0 8px; font-weight: 900; }
@@ -38,22 +39,30 @@
       var OP = window.ringOwnerPlatform;
       var OPUI = window.ringOwnerPlatformUi;
       var root = document.getElementById('hvsRoot');
-      var profile = typeof loadProfile === 'function' ? loadProfile() : null;
-      var isUser = profile && profile.shopType === 'user';
+      if (!root || typeof ringProtectHistoryList_ !== 'function') return;
+      const listCurrent = ringProtectHistoryList_(() => root.replaceChildren());
+      var profile = getCurrentProfile();
+      var isUser = ringIsUserAccountProfile(profile);
       var back = document.getElementById('hvsBack');
       if (back) {
         back.href = isUser ? 'user_home.html' : (profile && profile.shopType === 'dealer' ? 'dealer_home.html' : 'factory_home.html');
       }
 
-      if (!OP || !(await OP.ready())) {
+      const ready = OP && await OP.ready();
+      if (!listCurrent()) return;
+      if (!ready) {
         root.innerHTML = '<div class="card">オーナー機能の準備ができていません。通信を確認してから再度お試しください。</div>';
         return;
       }
 
-      var defaultHint = '';
-      try {
-        defaultHint = localStorage.getItem('ring_owner_default_vis') || '（未設定・公開が既定）';
-      } catch (e0) { defaultHint = '（未設定・公開が既定）'; }
+      var defaultHint = '取得できませんでした';
+      if (isUser) {
+        try {
+          const prefs = await OP.getDefaultVisibility();
+          if (prefs.success) defaultHint = prefs.defaultHistoryVisibility === 'private' ? '非公開' : '公開';
+        } catch (_) { /* The current setting stays unknown if it could not be verified. */ }
+      }
+      if (!listCurrent()) return;
 
       root.innerHTML =
         '<div class="hvs-section" id="hvsDefaultBlock">' +
@@ -77,13 +86,21 @@
         document.getElementById('hvsSetPrivate').onclick = function () { saveDefault_('private', '非公開'); };
       }
 
+      const vehicleSync = await syncVehiclesFromServer({returnStatus:true, silentToast:true});
+      if (!listCurrent()) return;
+      if (!vehicleSync?.ok && !ringLoadMyVehicles_(profile).length) {
+        const list = document.getElementById('hvsLogList');
+        list.className = 'hvs-status-error';
+        list.textContent = '登録車両を取得できませんでした。通信を確認してから開き直してください。';
+        return;
+      }
       await loadEditableLogs_();
 
       async function saveDefault_(value, label) {
         try {
           var res = await OP.setDefaultVisibility(value);
           if (!res || res.success !== true) throw new Error('SAVE');
-          try { localStorage.setItem('ring_owner_default_vis', label); } catch (e1) { /* ignore */ }
+          if (!listCurrent()) return;
           document.getElementById('hvsDefaultLabel').textContent = '現在の設定: ' + label;
           if (typeof showToast === 'function') showToast('success', '新規履歴は「' + label + '」が既定になります');
         } catch (err) {
@@ -110,53 +127,14 @@
           '</div>';
       }
 
-      function refreshHvsRow_(logId, vin) {
-        if (!OPUI || typeof getMaintenanceLogsByVin !== 'function') return;
-        var log = getMaintenanceLogsByVin(vin).find(function (l) { return l && l.log_id === logId; });
-        if (!log) return;
-        var row = document.getElementById('hvsLogList').querySelector('[data-hvs-row="' + logId + '"]');
-        if (row && typeof OPUI.syncHistoryVisibilityRowDom === 'function') {
-          OPUI.syncHistoryVisibilityRowDom(row, log);
-        }
-      }
-
-      function wireHvsToggle_(el) {
-        if (!el || el._hvsWired) return;
-        el._hvsWired = true;
-        el.addEventListener('change', async function () {
-          var logId = el.getAttribute('data-log-id');
-          var vin = el.getAttribute('data-vin');
-          var vis = el.checked ? 'private' : 'public';
-          el.disabled = true;
-          var saved = false;
-          try {
-            var result = await OP.setHistoryVisibility(logId, vis);
-            if (!result || result.success !== true) throw new Error('FAIL');
-            saved = true;
-            if (vis === 'private' && typeof OP.purgeSensitiveCaches === 'function') OP.purgeSensitiveCaches();
-            if (typeof syncMaintenanceHistoryForVin === 'function') {
-              await syncMaintenanceHistoryForVin(vin);
-            }
-            refreshHvsRow_(logId, vin);
-            if (typeof showToast === 'function') showToast('success', '公開設定を保存しました');
-          } catch (eSave) {
-            if (typeof syncMaintenanceHistoryForVin === 'function') {
-              try { await syncMaintenanceHistoryForVin(vin); } catch (eSync) { /* ignore */ }
-            }
-            refreshHvsRow_(logId, vin);
-            if (typeof showToast === 'function') showToast('error', '保存を確認できません。履歴を再取得してください。');
-          } finally {
-            el.disabled = false;
-          }
-        });
-      }
-
       async function loadEditableLogs_() {
+        if (!listCurrent()) return;
+        var context = ringCaptureRequestContext_();
         var listEl = document.getElementById('hvsLogList');
         listEl.className = 'hvs-status-loading';
         listEl.textContent = '履歴を読み込み中…';
-        var cars = typeof loadVehicles === 'function' ? loadVehicles() : [];
-        var vins = cars.map(function (c) { return c.vin; }).filter(Boolean);
+        var cars = ringLoadMyVehicles_(profile);
+        var vins = Array.from(new Set(cars.map(function (c) { return _normalize(c.vin); }).filter(Boolean)));
         if (!vins.length) {
           listEl.className = '';
           listEl.innerHTML = '<div class="card">登録車両がありません。車両を登録してから再度開いてください。</div>';
@@ -168,19 +146,19 @@
         var concurrency = 3;
         var idx = 0;
         async function worker() {
-          while (idx < vins.length) {
+          while (idx < vins.length && listCurrent()) {
             var vin = vins[idx++];
             try {
               var sync = typeof syncMaintenanceHistoryForVin === 'function'
-                ? await syncMaintenanceHistoryForVin(vin)
+                ? await syncMaintenanceHistoryForVin(vin, {force:true})
                 : { ok: false };
+              if (!ringRequestContextIsCurrent_(context)) return;
               if (!sync || sync.ok !== true) {
                 syncFailCount++;
                 continue;
               }
               syncOkCount++;
-              var logs = typeof getMaintenanceLogsByVin === 'function' ? getMaintenanceLogsByVin(vin) : (sync.logs || []);
-              pickEditableLogs_(logs).forEach(function (log) {
+              pickEditableLogs_(sync.logs || []).forEach(function (log) {
                 rows.push(log);
               });
             } catch (eSync) {
@@ -189,6 +167,7 @@
           }
         }
         await Promise.all(Array.from({ length: Math.min(concurrency, vins.length) }, function () { return worker(); }));
+        if (!listCurrent() || !ringRequestContextIsCurrent_(context)) return;
 
         listEl.className = '';
         if (syncOkCount === 0 && syncFailCount > 0) {
@@ -206,7 +185,11 @@
         }
         rows.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
         listEl.innerHTML = rows.map(hvsRowHtml_).join('');
-        listEl.querySelectorAll('input[type=checkbox][data-log-id]').forEach(wireHvsToggle_);
+        listEl.querySelectorAll('input[type=checkbox][data-log-id]').forEach(function (el, index) {
+          OPUI.wireVisibilityCheckbox(el, rows[index], function () {
+            return ringRequestContextIsCurrent_(context);
+          }, loadEditableLogs_);
+        });
         if (syncFailCount > 0) {
           listEl.insertAdjacentHTML('beforeend',
             '<p class="hvs-note hvs-status-error" role="status">一部の車両の履歴は取得できませんでした。表示は変更可能な履歴のみです。</p>');

@@ -12,9 +12,10 @@
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
   
-  <link rel="stylesheet" href="common.css?v=20261201-v642r3" integrity="sha256-GtIALcw/uOQ0LP9Fk2JnuVOPMMxlng/ZDzQHQP+OI1E= sha256-JMKtCMAMJsfKQl93cVmakXrqqCbcK6OmGY/YfjGxDYU=">
-  <script src="app.js?v=20261201-v642r3" integrity="sha256-qxaXCf2ADaYZ9Q8UR6Okjbokaol9iRs3Np+0AxMuQNI= sha256-nY97MZ/OD7+HOQGmAp95eMCyzMstUWpIvjsKYJEpYKg=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
-  <script src="theme.js"></script>
+  <link rel="stylesheet" href="common.css?v=20261208-v68r9" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
+  <script src="app.js?v=20261208-v68r9" integrity="sha256-NKrNAC6O844o7oftFcGkLGfhsX6CWX1/Ht0735RIVFw= sha256-dvKH7Xe4tlDpvkWwyQMHunHuIspzfHGw7J5VRoSpHYk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <script src="ring-vehicle-sync.js?v=20261208-v68r9" integrity="sha256-OQO3IIydMnaTqSPWytI6VgNNLKfCORq9teIxix3hqAQ= sha256-vvB/d90Bni3aWSHisSU8pn1rB0FwJoLebRLqqa+cgTQ=" defer></script>
+  <script src="theme.js?v=20261208-v68r9" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
   
   <style>
     /* 34pxグリッド設計：全ページ共通のノート規格に統一 */
@@ -160,7 +161,7 @@
       .header, .ctrl-row, .add-btn, .sort-area, .popup-overlay, .print-bar { display: none !important; }
     }
   </style>
-</head>
+<style>#ringAuthorizedPaper{display:none!important}@media print{html body> :not(#ringAuthorizedPaper){display:none!important}html body>#ringAuthorizedPaper{display:block!important}}</style></head>
 <body>
   <div class="container">
     <div class="header">
@@ -174,7 +175,8 @@
     </a>
 
     <div class="print-bar">
-      <button type="button" class="btn-print" onclick="window.print()">📄 印刷 / PDF出力</button>
+      <button type="button" id="dailyUserPrint" class="btn-print" onclick="printUserInspectionList()" disabled>📄 印刷 / PDF出力</button>
+      <p id="dailyUserReadState" role="status" hidden></p>
     </div>
 
     <!-- コントロール行：年月セレクタ＋ビュー切替 -->
@@ -227,6 +229,7 @@
     const vin = params.get("vin");
 
     let fetchedData = [];
+    let dailyFetchState = 'loading';
     let currentView = 'cal';
     let curYear, curMonth; // 0-indexed month
 
@@ -234,7 +237,7 @@
       return typeof _normalize === 'function' ? _normalize(v) : String(v || '');
     }
 
-    ringGuardInspectionPage_();
+    const dailyViewCurrent = ringGuardInspectionPage_();
     window.addEventListener('DOMContentLoaded', () => {
       if (!vin) {
         alert("車両データが見つかりません。");
@@ -257,9 +260,10 @@
     // ローカル + GAS（C-04 マージ）
     async function fetchLocalHistory() {
       const context = ringCaptureRequestContext_();
-      const rows = await ringDailyRowsForView_(vin);
-      if (!ringRequestContextIsCurrent_(context)) return;
-      fetchedData = rows;
+      const read = await ringDailyReadForView_(vin);
+      if (!dailyViewCurrent() || !ringRequestContextIsCurrent_(context)) return;
+      dailyFetchState = read.state;
+      fetchedData = read.rows;
 
       const now = new Date();
       curYear  = now.getFullYear();
@@ -305,6 +309,13 @@
     }
 
     function render() {
+      if (!dailyViewCurrent()) return;
+      const status = document.getElementById('dailyUserReadState');
+      status.textContent = ringDailyReadStateText_(dailyFetchState);
+      status.hidden = !status.textContent;
+      document.getElementById('dailyUserPrint').disabled = dailyFetchState !== 'loaded' || !recordsThisMonth_(fetchedData).length;
+      for (const id of ['calView','listView']) document.getElementById(id).hidden = !fetchedData.length && !status.hidden;
+      if (!fetchedData.length && !status.hidden) return;
       if (currentView === 'cal') renderCalendar();
       else renderList();
     }
@@ -323,17 +334,11 @@
     ];
 
     // ─── 良否判定 ───
-    // true = 全良好、false = 気になる項目あり
+    // null = 判定できる点検結果が保存されていない
     function checkAllGood(log) {
-      // ユーザー記録（新形式）：userChecksオブジェクトで判定
-      if (log.userChecks) {
-        return Object.values(log.userChecks).every(v => v === 'OK');
-      }
-      // ユーザー記録（旧形式）：memoに「気になる項目」があれば×
-      if (log.memo && /【.*?気になる.*?】/.test(log.memo)) {
-        return false;
-      }
-      return true;
+      const checks = Object.values(log.userChecks || {});
+      if (checks.includes('NG')) return false;
+      return checks.length && checks.every(v => v === 'OK') ? true : null;
     }
 
     // ×の原因項目リストを取得
@@ -343,15 +348,6 @@
         return USER_ITEMS
           .filter(item => log.userChecks[item.id] === 'NG')
           .map(item => item.name);
-      }
-      // ユーザー記録（旧形式）：memoから気になる項目を抽出
-      if (log.memo) {
-        const ngMatch = log.memo.match(/【.*?気になる.*?】\n?([\s\S]*?)(?:\n\n|$)/);
-        if (ngMatch) {
-          return ngMatch[1].trim().split('\n')
-            .filter(l => l.trim())
-            .map(l => l.replace(/^・/, '').trim());
-        }
       }
       return [];
     }
@@ -402,16 +398,9 @@
           const good = checkAllGood(item);
 
           const mark = document.createElement('div');
-          mark.className = `mark ${good ? 'good' : 'bad'}`;
-          mark.textContent = good ? '○' : '×';
-
-          if (good) {
-            // ○タップでポップアップ（良好メッセージ）
-            mark.onclick = () => showPopup(item, day, true);
-          } else {
-            // ×タップで問題項目ポップアップ
-            mark.onclick = () => showPopup(item, day, false);
-          }
+          mark.className = `mark ${good === null ? '' : good ? 'good' : 'bad'}`;
+          mark.textContent = good === null ? '－' : good ? '○' : '×';
+          mark.onclick = () => showPopup(item, day, good);
           cell.appendChild(mark);
 
           // メモがある場合は📝マーク
@@ -429,16 +418,48 @@
 
     // リストビュー用の現在月データキャッシュ（popup参照用）
     let listCache = [];
+    function recordsThisMonth_(rows) {
+      return rows.filter(item => {
+        const d = new Date(item.date || item.createdAt);
+        return d.getFullYear() === curYear && d.getMonth() === curMonth;
+      });
+    }
+
+    async function printUserInspectionList() {
+      if (!dailyViewCurrent() || dailyFetchState !== 'loaded') return;
+      const win = window.open('', '_blank');
+      if (!win) { showToast('error','印刷画面を開けませんでした。'); return; }
+      const context = ringCaptureRequestContext_();
+      const closePrint = ringBindInspectionPrintWindow_(win, context);
+      win.document.body.textContent = '点検記録の閲覧権限を確認しています…';
+      const read = await ringDailyReadForView_(vin, {force:true});
+      if (!dailyViewCurrent() || !ringRequestContextIsCurrent_(context) || win.closed) { closePrint(); return; }
+      if (read.state !== 'loaded') { closePrint(); showToast('error',ringDailyReadStateText_(read.state)); return; }
+      const data = recordsThisMonth_(read.serverRows || []).sort((a, b) => new Date(a.date) - new Date(b.date));
+      const car = ringDailyVehicleMetadata_(vin);
+      const rows = data.map(item => {
+        const [shop, staff] = ringDailyReporter_(item);
+        const good = checkAllGood(item);
+        const result = good === null ? '記録なし' : good ? '○' : '×';
+        return '<tr>' + [item.date, result, ringDailyMileageText_(item.mileage), shop, staff, item.memo || '']
+          .map(value => '<td>' + escapeHtml(value) + '</td>').join('') + '</tr>';
+      }).join('');
+      win.document.open();
+      win.document.write(`<!doctype html><html lang="ja"><meta charset="utf-8"><title>日常点検一覧</title><style>#ringAuthorizedPaper{display:none!important}@media print{html body> :not(#ringAuthorizedPaper){display:none!important}html body>#ringAuthorizedPaper{display:block!important}}</style>
+        <style>body{font:14px sans-serif;padding:24px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #aaa;padding:6px;text-align:left;overflow-wrap:anywhere;white-space:pre-wrap}@media print{button{display:none}}</style>
+        <h1>日常点検一覧</h1><p>${escapeHtml(car.name)} ／ ${escapeHtml(vin)} ／ ナンバー ${escapeHtml(car.plate)} ／ ${curYear}年${curMonth + 1}月 ／ ${data.length}件</p>
+        <table><thead><tr><th>点検日</th><th>結果</th><th>走行距離</th><th>入力店舗</th><th>入力担当者</th><th>メモ</th></tr></thead><tbody>${rows}</tbody></table>
+        <button type="button">印刷する</button></html>`);
+      win.document.close();
+      ringSetDailyPrintButton_(win, vin, data, context, closePrint);
+    }
 
     // ─── リスト描画 ───
     function renderList() {
       const area = document.getElementById('listArea');
       const sortKey = document.getElementById('sortSelect')?.value || 'new';
 
-      listCache = fetchedData.filter(item => {
-        const d = new Date(item.date || item.createdAt);
-        return d.getFullYear() === curYear && d.getMonth() === curMonth;
-      });
+      listCache = recordsThisMonth_(fetchedData);
 
       // 並び替え
       if (sortKey === 'old') {
@@ -448,17 +469,18 @@
       }
 
       if (listCache.length === 0) {
+        ringClearBatchedList_(area);
         area.innerHTML = `<div style="padding:16px;text-align:center;font-weight:800;color:var(--muted);">この月の記録はありません</div>`;
         return;
       }
 
-      area.innerHTML = listCache.map((item, idx) => {
+      ringRenderInBatches_(area, listCache, (item, idx) => {
         const good = checkAllGood(item);
-        const markCls = good ? 'good' : 'bad';
-        const markTxt = good ? '○' : '×';
+        const markCls = good === null ? '' : good ? 'good' : 'bad';
+        const markTxt = good === null ? '－' : good ? '○' : '×';
         // リストのサマリー表示
         let memoDisplay = item.title || '日常点検';
-        if (!good) {
+        if (good === false) {
           const badList = getBadItems(item);
           if (badList.length > 0) memoDisplay = badList.slice(0, 2).join('、');
         } else if (item.memo) {
@@ -468,10 +490,10 @@
         return `
           <div class="list-row" onclick="showPopupByIdx(${idx}, ${day})">
             <span class="list-mark ${markCls}">${markTxt}</span>
-            <span class="list-date">${item.date || '日付不明'}</span>
+            <span class="list-date">${escapeHtml(item.date || '日付不明')}</span>
             <span class="list-memo">${escapeHtml(memoDisplay)}</span>
           </div>`;
-      }).join('');
+      }, dailyViewCurrent);
     }
 
     // インデックスでポップアップ表示（リストビュー用）
@@ -486,7 +508,9 @@
       const dateStr = `${curYear}年${curMonth + 1}月${day}日`;
       document.getElementById('popupDate').textContent = `📅 ${dateStr}`;
 
-      if (good) {
+      if (good === null) {
+        document.getElementById('popupItems').textContent = '点検結果の詳細は未記録です。';
+      } else if (good) {
         // 良好の場合
         document.getElementById('popupItems').innerHTML =
           '<div style="font-size:14px;font-weight:800;color:#16a34a;">✅ 全項目問題なし・良好</div>';

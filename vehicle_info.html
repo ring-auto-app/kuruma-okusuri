@@ -11,11 +11,12 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
-  <link rel="stylesheet" href="common.css?v=20261201-v642r3" integrity="sha256-GtIALcw/uOQ0LP9Fk2JnuVOPMMxlng/ZDzQHQP+OI1E= sha256-JMKtCMAMJsfKQl93cVmakXrqqCbcK6OmGY/YfjGxDYU=">
-  <script src="app.js?v=20261201-v642r3" integrity="sha256-qxaXCf2ADaYZ9Q8UR6Okjbokaol9iRs3Np+0AxMuQNI= sha256-nY97MZ/OD7+HOQGmAp95eMCyzMstUWpIvjsKYJEpYKg=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
-  <script src="theme.js"></script>
+  <link rel="stylesheet" href="common.css?v=20261208-v68r9" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
+  <script src="app.js?v=20261208-v68r9" integrity="sha256-NKrNAC6O844o7oftFcGkLGfhsX6CWX1/Ht0735RIVFw= sha256-dvKH7Xe4tlDpvkWwyQMHunHuIspzfHGw7J5VRoSpHYk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <script src="ring-vehicle-sync.js?v=20261208-v68r9" integrity="sha256-OQO3IIydMnaTqSPWytI6VgNNLKfCORq9teIxix3hqAQ= sha256-vvB/d90Bni3aWSHisSU8pn1rB0FwJoLebRLqqa+cgTQ=" defer></script>
+  <script src="theme.js?v=20261208-v68r9" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
   <script src="car-add-date.js"></script>
-  <script src="gemini-ocr.js?v=20261201-v642r3" integrity="sha256-vfQ/T9J2Rz3GmxBqfaZxAxZ7TDFf8hMX6QZXShCcsRM= sha256-n/1Y19LcMRQM+T8mKFwa9k9vPdyffEtL2bByF/dl53Y="></script>
+  <script src="gemini-ocr.js?v=20261208-v68r9" integrity="sha256-vfQ/T9J2Rz3GmxBqfaZxAxZ7TDFf8hMX6QZXShCcsRM= sha256-n/1Y19LcMRQM+T8mKFwa9k9vPdyffEtL2bByF/dl53Y="></script>
   <script src="ring-media-import.js?v=20261114-v39"></script>
   <style>
     body {
@@ -176,9 +177,10 @@
     }
     .vi-shaken-preview img { width: 100%; display: block; }
   </style>
-  <script src="owner-platform.js?v=20261201-v642r3" integrity="sha256-9NMxbN/nLqDtbnU61091juoQouSv3egfSKXP+W/svSk= sha256-mcbxkbvK1YuwqASWD5iBdNV39empv7e0QH4E3FLqWXk="></script>
-  <script src="vendor/qr/qrcode.js?v=20261201-v642r3" integrity="sha256-GK45n4EYK8nekW6cd7GV3yDMWNby1VpisIWimfG/F4A= sha256-S2Ezy7WhPs3CbPqJfQ2ve7mwgjIDLN04HoLyuvNlO18="></script>
-  <script src="owner-platform-ui.js?v=20261201-v642r3" integrity="sha256-ByH0fhs7cvQWcZ7OYwlun4q5JQIYz9xkAe5+2/dJyUU= sha256-YsCh6oItrl5TYLlhMAAYFx0hcVi1MquxuP6rBvi0gRk="></script>
+  <script src="owner-platform.js?v=20261208-v68r9" integrity="sha256-pVDihen6uQ8UCRJc1onZON265llESVZwHBbK8wTkPeM= sha256-TT01wpxdLyIyV1gd8OGJDrsjDZumDKGe/skXK59H+64="></script>
+  <script src="vendor/qr/qrcode.js?v=20261208-v68r9" integrity="sha256-GK45n4EYK8nekW6cd7GV3yDMWNby1VpisIWimfG/F4A= sha256-S2Ezy7WhPs3CbPqJfQ2ve7mwgjIDLN04HoLyuvNlO18="></script>
+  <script src="owner-platform-ui.js?v=20261208-v68r9" integrity="sha256-EcIhWdinmjTR/BajLC7LF+6xmiVG1xXE91hB4s3meLA= sha256-aakPiuQc4iNIiN6htemj9o33z/wT9Jn4Og1V/j6M5mk="></script>
+<style>#authorizedVehicleForm[hidden]{display:none!important}</style>
 </head>
 <body>
   <div class="container">
@@ -188,6 +190,7 @@
       <p class="sub-title" id="pageSubtitle">VIN以外の項目を編集できます</p>
     </div>
 
+    <section id="authorizedVehicleForm" hidden inert>
     <div class="card" style="margin-bottom:16px;">
       <p style="font-size:13px;font-weight:800;color:var(--muted);margin:0 0 10px;line-height:1.5;">
         車検証の画像またはPDFから項目を読み取ります（保存は手動です）。
@@ -274,13 +277,14 @@
           <span class="era-date-unit">日</span>
         </div>
         <input type="hidden" id="inExpiry">
+        <p id="shakenBasisStatus" role="status" hidden></p>
         <div class="seireki-preview" id="expirySeirekiPreview" aria-live="polite"></div>
       </div>
 
       <!-- 車両詳細情報 -->
-      <details open style="margin-bottom:10px;">
+      <details open class="ring-details" style="margin-bottom:10px;">
         <summary style="font-size:13px; font-weight:900; color:var(--muted); cursor:pointer; padding:6px 0; user-select:none;">
-          ▶ 車両詳細情報
+          車両詳細情報
         </summary>
         <div style="margin-top:10px;">
           <div class="field">
@@ -378,6 +382,7 @@
       <button class="save-btn" id="saveBtn" onclick="execSave()">変更を保存する</button>
       <button class="delete-btn" id="deleteBtn" onclick="deleteVehicle()">この車両を一覧から削除する</button>
     </div>
+    </section>
   </div>
 
   <script>
@@ -419,12 +424,6 @@
       return -1;
     }
 
-    function getCarFromLocal_() {
-      var vehicles = safeJsonParse(localStorage.getItem('nappy_vehicles_v1'), []);
-      var idx = findOwnVehicleIndex_(vehicles, profile);
-      return idx >= 0 ? vehicles[idx] : null;
-    }
-
     function rememberVehicleFormBase_(car) {
       if (!car || typeof ringPickVehicleConflictSnapshot_ !== 'function') {
         vehicleFormBase_ = null;
@@ -453,16 +452,14 @@
       return payload;
     }
 
-    function getVehicleInfoSignature_() {
-      return typeof ringVehicleRecordSignature_ === 'function'
-        ? ringVehicleRecordSignature_(getCarFromLocal_())
-        : '';
-    }
-
+    let lastConfirmedInspectionVehicle = null;
     function updateSchedule() {
       if (typeof ringUpdateInspectionSchedulePanel_ !== 'function') return;
       ringUpdateInspectionSchedulePanel_({
         expiryVal: document.getElementById('inExpiry').value,
+        vehicleCategory: lastConfirmedInspectionVehicle?.vehicleCategory,
+        legalInspection: ringComplianceYmd_(lastConfirmedInspectionVehicle?.nextShaken) === ringComplianceYmd_(document.getElementById('inExpiry').value)
+          && lastConfirmedInspectionVehicle?.legalInspection,
         usage: document.getElementById('inUsage').value,
         ownerType: document.getElementById('inOwnerType').value,
         cardId: 'inspectionCard',
@@ -471,43 +468,12 @@
       });
     }
 
-    function refreshVehicleScheduleAfterSync_() {
-      var car = getCarFromLocal_();
-      if (!car) return;
-      var expiryHidden = document.getElementById('inExpiry');
-      var prevExpiry = expiryHidden ? String(expiryHidden.value || '').trim() : '';
-      var nextExpiry = String(car.nextShaken || '').trim();
-      if (nextExpiry && prevExpiry !== nextExpiry) {
-        if (typeof ringCarAddLoadFormDatesFromVehicle === 'function') {
-          ringCarAddLoadFormDatesFromVehicle(car);
-        } else if (expiryHidden) {
-          expiryHidden.value = nextExpiry;
-        }
-        if (vehicleFormBase_) vehicleFormBase_.nextShaken = nextExpiry;
-      }
-      updateSchedule();
-    }
-
-    function buildVehicleInfoSyncOpts(statusMsg) {
-      return {
-        cacheKey: vehicleInfoCacheKey,
-        statusMessage: statusMsg || '読み込み中…',
-        preserveScroll: true,
-        getSignatureFn: getVehicleInfoSignature_,
-        renderFn: refreshVehicleScheduleAfterSync_,
-        syncFn: async function () {
-          if (typeof syncVehiclesFromServer !== 'function') return { ok: false };
-          try {
-            await syncVehiclesFromServer();
-            return { ok: true };
-          } catch (e) {
-            return { ok: false };
-          }
-        }
-      };
-    }
-
     function populateVehicleFormFromCar_(car, prof, isBizInfo) {
+      lastConfirmedInspectionVehicle = car;
+      const state = document.getElementById('shakenBasisStatus');
+      const code = car.shakenProjectionPending ? 'FLEET_SHAKEN_PENDING' : car.shakenProjectionReview ? 'FLEET_SHAKEN_REVIEW' : '';
+      state.textContent = ringComplianceMessage_(code);
+      state.hidden = !code;
       var displayNick = car.nickname || '';
       if (!displayNick && typeof ringResolveLocalVehicleNickname_ === 'function') {
         displayNick = ringResolveLocalVehicleNickname_(car, prof && prof.userId ? prof.userId : '');
@@ -589,7 +555,53 @@
       }
     })();
 
-    window.addEventListener('DOMContentLoaded', () => {
+    const formActor = ringCaptureRequestContext_();
+    const formEdits = new Map();
+    let loadedFields = new Map();
+    let formGeneration = 0;
+    let formReady = false;
+    const editor = document.getElementById('authorizedVehicleForm');
+    function readEditorFields() {
+      const fields = new Map();
+      editor.querySelectorAll('input[id]:not([type=file]),select[id],textarea[id]').forEach(field => {
+        fields.set(field.id, {value:field.value, checked:field.checked});
+      });
+      return fields;
+    }
+    function suspendForm() {
+      if (formReady && ringRequestContextIsCurrent_(formActor)) {
+        readEditorFields().forEach((value,id)=>{
+          const original = loadedFields.get(id);
+          if (!original || value.value !== original.value || value.checked !== original.checked)
+            formEdits.set(id,value);
+          else formEdits.delete(id);
+        });
+      }
+      ++formGeneration;
+      formReady = false;
+      editor.inert = true;
+      editor.hidden = true;
+    }
+    function verifyFormActor() {
+      if (ringRequestContextIsCurrent_(formActor)) return;
+      suspendForm();
+      formEdits.clear();
+      editor.replaceChildren();
+      location.reload();
+    }
+    window.addEventListener('storage',verifyFormActor);
+    window.addEventListener('ring-auth-context-changed',verifyFormActor);
+    window.addEventListener('pagehide',suspendForm);
+    window.addEventListener('pageshow',event=>{if(event.persisted) authorizeForm();});
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)suspendForm();else authorizeForm();});
+    window.addEventListener('online',authorizeForm);
+    window.addEventListener('DOMContentLoaded',authorizeForm);
+    async function authorizeForm() {
+      suspendForm();
+      const generation = formGeneration;
+      if (!ringRequestContextIsCurrent_(formActor)) { verifyFormActor(); return; }
+      const status = document.getElementById('pageSubtitle');
+      status.textContent = '車両の閲覧権限を確認しています…';
       if (!targetVin) {
         alert("車両が見つかりません。");
         location.replace(vehicleListUrl());
@@ -606,15 +618,15 @@
         document.getElementById('categoryFieldInfo').style.display = '';
       }
 
-      // 既存データを読み込んでフォームに反映（キャッシュ即時描画）
-      var car = getCarFromLocal_();
-
+      const response = await syncVehiclesFromServer({returnStatus:true}).catch(()=>null);
+      if (generation !== formGeneration || !ringRequestContextIsCurrent_(formActor)) return;
+      const car = response?.ok && response.readSerial === ringVehicleReadSerial_ &&
+        response.authorizedVehicles.find(v=>_normalize(v.vin)===_normalize(targetVin) && ringServerVehicleRowMatchesProfile_(v,prof));
       if (!car) {
-        alert("車両データが見つかりません。");
-        location.replace(vehicleListUrl());
+        status.textContent = '車両情報を確認できません。接続と利用権限を確認してください。';
         return;
       }
-
+      status.textContent = 'VIN以外の項目を編集できます';
       document.getElementById('vinDisplay').textContent = targetVin;
       var vinHidden = document.getElementById('inVin');
       if (vinHidden) vinHidden.value = String(targetVin || '').trim().toUpperCase();
@@ -639,24 +651,21 @@
         roNote.style.cssText = 'font-size:12px;font-weight:800;color:var(--muted);text-align:center;margin:12px 0 0;';
         roNote.textContent = '閲覧のみ（管理車両の編集権限がありません）';
         var saveArea = document.querySelector('.save-area');
-        if (saveArea) saveArea.insertBefore(roNote, saveArea.firstChild);
+        if (saveArea && !saveArea.querySelector('.vehicle-readonly-note')) { roNote.className='vehicle-readonly-note'; saveArea.prepend(roNote); }
       }
 
-      vehicleInfoCacheKey = 'vehicle_info:' + targetVin + ':' + ((prof && (prof.userId || prof.shopId)) || 'unknown');
-      if (typeof ringRunPageSync_ === 'function') {
-        ringRunPageSync_(buildVehicleInfoSyncOpts('読み込み中…'));
-      }
-
-      if (typeof ringSetupBackgroundResync_ === 'function') {
-        ringSetupBackgroundResync_({
-          onResume: function () {
-            if (typeof ringRunPageSync_ === 'function') {
-              ringRunPageSync_(buildVehicleInfoSyncOpts('読み込み中…'));
-            }
-          }
+      loadedFields = readEditorFields();
+      if (canEditVehInfo) {
+        formEdits.forEach((draft,id)=>{
+          const field=document.getElementById(id);
+          if (field && editor.contains(field)) {field.value=draft.value;if (field.type==='checkbox')field.checked=draft.checked;}
         });
+        updateSchedule();
       }
-    });
+      formReady = true;
+      editor.inert = false;
+      editor.hidden = false;
+    }
 
     // セレクトの値を安全にセット
     function setSelectValue(id, value) {
@@ -669,6 +678,7 @@
 
     /* ── 保存処理 ── */
     async function execSave() {
+      if (!formReady || !ringRequestContextIsCurrent_(formActor)) return;
       var profSave = (typeof getCurrentProfile === 'function') ? getCurrentProfile() : null;
       var isBizSave = profSave && (profSave.shopType === 'factory' || profSave.shopType === 'dealer');
       if (isBizSave && typeof ringCanEditManagedVehicles_ === 'function' && !ringCanEditManagedVehicles_(profSave)) {
@@ -767,6 +777,15 @@
         };
         updatePayload.model = vehicles[idx].model || '';
         dropUnchangedVehicleFormFields_(updatePayload);
+        if (expiry && (lastConfirmedInspectionVehicle?.shakenProjectionPending || lastConfirmedInspectionVehicle?.shakenProjectionReview)) {
+          const confirmContext = ringCaptureRequestContext_();
+          const answer = await ringShowChoiceDialog_({title:'車検満了日を確認',context:confirmContext,
+            bodyHtml:'<p>車検証で確認した満了日 '+escapeHtml(expiry)+' を台帳に確定しますか？</p>',
+            choices:[{id:'confirm',label:'確認して保存',primary:true},{id:'cancel',label:'戻る'}]});
+          if (answer !== 'confirm' || !ringRequestContextIsCurrent_(confirmContext)) return;
+          updatePayload.nextShaken = expiry;
+          updatePayload.confirmShakenBasis = true;
+        }
 
         if (isBizSave && typeof ringIsFleetVehicleCategory_ === 'function' &&
             ringIsFleetVehicleCategory_(newCategory) &&
@@ -912,6 +931,7 @@
 
     /* ── 削除処理 ── */
     async function deleteVehicle() {
+      if (!formReady || !ringRequestContextIsCurrent_(formActor)) return;
       const profileDel = (typeof getCurrentProfile === 'function')
         ? getCurrentProfile()
         : safeJsonParse(localStorage.getItem('nappy_current_user') || localStorage.getItem('nappy_profile_v1'), null);
@@ -1010,13 +1030,15 @@
         maxPdfPages: 1,
         onFiles: async function (files) {
           if (!files || !files.length) return;
+          if (!formReady && ringRequestContextIsCurrent_(formActor)) await authorizeForm();
+          if (!formReady || !ringRequestContextIsCurrent_(formActor)) return;
           var vinHidden = document.getElementById('inVin');
           if (vinHidden) vinHidden.value = String(targetVin || '').trim().toUpperCase();
           await ringRunShakenOcrFromFiles_(files, {
             previewImg: document.getElementById('viShakenPreviewImg'),
             previewArea: document.getElementById('viShakenPreviewArea'),
             onResult: async function (result, file, sessionId) {
-              if (typeof ringGeminiConfirmAndApplyShaken_ !== 'function') return;
+              if (!formReady || !ringRequestContextIsCurrent_(formActor) || typeof ringGeminiConfirmAndApplyShaken_ !== 'function') return;
               var vinHidden = document.getElementById('inVin');
               var expectVin = (vinHidden && vinHidden.value) ? vinHidden.value : targetVin;
               var outcome = await ringGeminiConfirmAndApplyShaken_(result, {

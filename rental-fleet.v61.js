@@ -23,6 +23,7 @@
   /** このページ表示中にサーバーから取得できた月（'YYYY-M'） */
   var fleetFreshMonths = {};
   var fleetMonthRefreshTimer = null;
+  var fleetAuthorizedVehicles = [];
   var fleetVehiclesSyncOk = false;
   var fleetVehiclesLoading = true;
   /** 初回の loadFleetPage_ 完了まで（キャッシュ表示直後の誤った「前回取得分」表示を抑止） */
@@ -39,9 +40,12 @@
   var fleetBookingsReadGen = 0;
   var fleetHistoryReadGen = 0;
   var fleetPageContext = ringCaptureRequestContext_();
+  var fleetPageClosed = false;
+  var fleetVehicleListPaintKey = '';
+  var fleetPendingPageLoad = null;
 
   function fleetContextCurrent_() {
-    return ringRequestContextIsCurrent_(fleetPageContext);
+    return !fleetPageClosed && ringRequestContextIsCurrent_(fleetPageContext);
   }
 
   function fleetUserBookingErr_(code, fallback) {
@@ -62,16 +66,23 @@
   }
 
   function fleetInvalidateSessionView_() {
-    if (fleetContextCurrent_()) return;
+    if (fleetPageClosed || fleetContextCurrent_()) return;
+    fleetCloseSessionView_();
+  }
+
+  function fleetCloseSessionView_() {
+    fleetPageClosed = true;
     fleetLoadGen++; fleetBookingsReadGen++; fleetHistoryReadGen++;
     fleetBookingsSyncOk = false; fleetVehiclesSyncOk = false;
+    fleetBookingsRefreshing = false;
     fleetBookingsHaveCache = false; fleetFreshMonths = {};
     if (fleetMonthRefreshTimer) { clearTimeout(fleetMonthRefreshTimer); fleetMonthRefreshTimer = null; }
     bookingsCache = []; deskListVehiclesCache = []; wizardState = null;
     selectedVin = ''; selectedBookingId = '';
+    mobSelectedYmd = ''; mobileView = 'calendar'; showReturnedHistory = false;
     closeFleetRentalHistory_();
     closeMobDetailSheet_();
-    ['fleetMobDetailHost','fleetDetailHost','fleetRentalHistoryBody','fleetRentalHistoryTitle'].forEach(function(id) {
+    ['fleetMobDetailHost','fleetDetailHost','fleetRentalHistoryBody','fleetRentalHistoryTitle','fleetDeskCompliance'].forEach(function(id) {
       var node = document.getElementById(id); if (node) node.textContent = '';
     });
     closeNewBookingWizard_();
@@ -86,11 +97,18 @@
   }
   window.addEventListener('ring-auth-context-changed', fleetInvalidateSessionView_);
   window.addEventListener('storage', fleetInvalidateSessionView_);
-  window.addEventListener('pageshow', fleetInvalidateSessionView_);
+  window.addEventListener('pagehide', fleetCloseSessionView_);
+  window.addEventListener('pageshow', function (event) {
+    if (event.persisted) location.reload();
+    else fleetInvalidateSessionView_();
+  });
   window.addEventListener('offline', function () {
     fleetBookingsSyncOk = false;
     fleetFreshMonths = {};
-    renderFleetSummary_();
+    fleetVehiclesSyncOk = false; fleetAuthorizedVehicles = []; ++fleetLoadGen;
+    var compliance = document.getElementById('fleetDeskCompliance');
+    if (compliance) compliance.replaceChildren();
+    fleetApplyBookingsCache_([]); fleetRerenderAfterLoad_();
   });
 
   function fleetIsDesktop_() {
@@ -170,7 +188,7 @@
   function fleetMine_() {
     if (!fleetContextCurrent_()) return [];
     if (!fleetVehiclesDisplayable_()) return [];
-    return typeof ringLoadMyVehicles_ === 'function' ? ringLoadMyVehicles_(profile) : [];
+    return fleetAuthorizedVehicles;
   }
 
   function fleetFleetOnly_(list) {
@@ -306,6 +324,9 @@
     var plateFmt = fleetPlateLabelForCar_(car);
     var plateLine = plateFmt && plateFmt !== '—' ? plateFmt : '未設定';
     var shaken = fleetFmtVehicleDate_(car.nextShaken);
+    var flags = [ringComplianceMessage_(ringFleetShakenReason_(car,'','')),
+      ringLegalStateForToday_(car.legalInspection).overdue ? '法定点検期限超過 '+ringLegalStateForToday_(car.legalInspection).overdue : '',
+      car.legalInspection?.review ? '法定点検実績の確認待ち' : ''].filter(Boolean);
     var inspect = enriched._nextInspect ? fmtInspect_(enriched._nextInspect) : '未設定';
     var vinDisp = car.vin || '—';
     return '<article class="car-card ring-fleet-veh-card" data-vin="' + fleetEscape_(car.vin) + '">' +
@@ -322,7 +343,7 @@
       '</div>' +
       '<div class="ring-fleet-veh-meta-row ring-fleet-veh-meta-row--dates">' +
       '<div class="ring-fleet-meta-chip ring-fleet-meta-chip--shaken">' +
-      '<span class="ring-fleet-meta-label">車検満了</span><span class="ring-fleet-meta-value">' + fleetEscape_(shaken) + '</span></div>' +
+      '<span class="ring-fleet-meta-label">車検満了</span><span class="ring-fleet-meta-value">' + fleetEscape_(shaken) + '</span></div>' + (flags.length ? '<p class="ring-fleet-compliance-warn">'+fleetEscape_(flags.join(' · '))+'</p>' : '') +
       '<div class="ring-fleet-meta-chip ring-fleet-meta-chip--inspect">' +
       '<span class="ring-fleet-meta-label">次回点検</span><span class="ring-fleet-meta-value">' + fleetEscape_(inspect) + '</span></div>' +
       '</div></div>' +
@@ -334,9 +355,9 @@
   }
 
   function fleetBookingsForVinAll_(vin) {
-    var v = String(vin || '').trim();
+    var v = ringNormalizeFleetVin_(vin);
     return fleetBookingsForShop_(bookingsCache).filter(function (b) {
-      return b && String(b.vin) === v;
+      return b && v && ringNormalizeFleetVin_(b.vin) === v;
     }).sort(function (a, b) {
       return ringYmdCompare_(b.startDate, a.startDate);
     });
@@ -419,9 +440,7 @@
 
   /** 車両一覧を画面に出せるか（今回の同期成功 or 過去に端末へ保存済み） */
   function fleetVehiclesDisplayable_() {
-    if (fleetVehiclesSyncOk) return true;
-    var sk = fleetVehicleSnapshotKey_();
-    return !!(sk && typeof localStorage !== 'undefined' && localStorage.getItem(sk));
+    return fleetContextCurrent_() && fleetVehiclesSyncOk;
   }
 
   function fleetInitVehicleLoadingFlag_() {
@@ -464,24 +483,13 @@
   }
 
   function fleetRenderFromLocalCache_() {
-    if (typeof loadFleetBookingsLocal_ === 'function') {
-      fleetApplyBookingsCache_(loadFleetBookingsLocal_(profile));
-      fleetBookingsSyncOk = false;
-      fleetSyncFromCache = true;
-      fleetBookingsHaveCache = typeof ringFleetBookingsHasLocalSnapshot_ === 'function'
-        ? ringFleetBookingsHasLocalSnapshot_(profile) : bookingsCache.length > 0;
-    }
+    fleetApplyBookingsCache_([]);
     renderFleetSummary_();
     renderFleetList_(false);
     renderCalendars_();
     renderMobDayAgenda_();
     renderDeskTodayPanel_();
     renderDeskOutPanel_();
-  }
-
-  function fleetListCardHtml_(vehicles) {
-    if (!vehicles.length) return '<div class="empty-msg">' + fleetDeskListEmptyMessage_(0, fleetFleetOnly_(fleetMine_()).length) + '</div>';
-    return vehicles.map(fleetSingleVehicleCardHtml_).join('');
   }
 
   function fleetDisconnectDeskListObserver_() {
@@ -506,7 +514,7 @@
   }
 
   function fleetLoadMoreDeskList_() {
-    if (deskListLoadingMore) return;
+    if (!fleetContextCurrent_() || deskListLoadingMore) return;
     if (deskListRendered >= deskListVehiclesCache.length) {
       fleetDisconnectDeskListObserver_();
       return;
@@ -531,9 +539,12 @@
     if (!fleetIsDesktop_()) return;
     if (deskListRendered >= deskListVehiclesCache.length) return;
     var sentinel = document.getElementById('fleetDeskListSentinel');
-    if (!sentinel || sentinel.hidden) return;
+    if (!sentinel || sentinel.hidden || !sentinel.getClientRects().length) return;
     var rect = sentinel.getBoundingClientRect();
-    if (rect.top <= window.innerHeight + 160) fleetLoadMoreDeskList_();
+    if (rect.top <= window.innerHeight + 160) requestAnimationFrame(function () {
+      if (!fleetContextCurrent_() || sentinel.hidden || !sentinel.getClientRects().length) return;
+      if (sentinel.getBoundingClientRect().top <= window.innerHeight + 160) fleetLoadMoreDeskList_();
+    });
   }
 
   function fleetSetupDeskListObserver_() {
@@ -550,7 +561,7 @@
       if (moreBtn) moreBtn.hidden = false;
       return;
     }
-    if (moreBtn) moreBtn.hidden = true;
+    if (moreBtn) moreBtn.hidden = false;
     if (deskListObs) deskListObs.disconnect();
     deskListObs = new IntersectionObserver(function (entries) {
       entries.forEach(function (en) {
@@ -743,15 +754,16 @@
       staleNote = '<p class="ring-fleet-mob-agenda-stale">予約は前回取得分です（最新の確認ができません）</p>';
     }
     var staleSlot = '<div class="ring-fleet-mob-agenda-stale-slot' + (staleActive ? ' is-active' : '') + '">' + staleNote + '</div>';
+    var compliance = fleetComplianceDayHtml_(mobSelectedYmd);
     var bookings = fleetBookingsForRange_(mobSelectedYmd, mobSelectedYmd);
     if (!bookings.length) {
       host.hidden = false;
       host.innerHTML = '<h3>' + fleetEscape_(mobSelectedYmd) + '</h3>' + staleSlot +
-        '<p style="margin:0;font-weight:700;color:#64748b;">予定はありません</p>' + newBtn;
+        '<p style="margin:0;font-weight:700;color:#64748b;">予定はありません</p>' + compliance + newBtn;
       return;
     }
     host.hidden = false;
-    host.innerHTML = '<h3>' + fleetEscape_(mobSelectedYmd) + ' の予定</h3>' + staleSlot + bookings.map(function (b) {
+    host.innerHTML = '<h3>' + fleetEscape_(mobSelectedYmd) + ' の予定</h3>' + staleSlot + compliance + bookings.map(function (b) {
       var st = String(b.status || 'reserved').toLowerCase();
       return '<button type="button" class="ring-fleet-mob-agenda-item st-' + fleetEscape_(st) + '" data-booking-id="' + fleetEscape_(b.bookingId) + '">' +
         '<strong>' + fleetEscape_(fleetVehicleName_(b.vin)) + '</strong>' +
@@ -789,6 +801,7 @@
   }
 
   function renderFleetList_(preserveScroll) {
+    if (!fleetContextCurrent_()) return;
     var scrollY = preserveScroll ? window.scrollY : null;
     var pack = fleetFilteredVehicles_();
     var rentalN = pack.allFleet.filter(function (c) {
@@ -811,11 +824,26 @@
     });
     syncFleetSearchClear_();
     var vehicles = pack.vehicles;
-    var listHtml = fleetListCardHtml_(vehicles);
     var listArea = document.getElementById('fleetListArea');
-    if (listArea) listArea.innerHTML = listHtml;
-    renderDeskVehicleList_(vehicles);
-    renderDesktopVehicleTable_(pack.vehicles);
+    var listKey = JSON.stringify([fleetIsDesktop_(), fleetVehiclesLoading, fleetVehiclesSyncOk, ringVehiclesFullSignature_(vehicles)]);
+    var repaintCards = fleetVehicleListPaintKey !== listKey;
+    fleetVehicleListPaintKey = listKey;
+    if (fleetIsDesktop_()) {
+      if (repaintCards) {
+        if (listArea) { ringClearBatchedList_(listArea); listArea.replaceChildren(); }
+        renderDeskVehicleList_(vehicles);
+      }
+      renderDesktopVehicleTable_(vehicles);
+    } else if (repaintCards) {
+      fleetDisconnectDeskListObserver_();
+      var tableBody = document.querySelector('#fleetDeskVehTable tbody');
+      if (tableBody) ringClearBatchedList_(tableBody);
+      if (listArea && vehicles.length) ringRenderInBatches_(listArea, vehicles, fleetSingleVehicleCardHtml_, fleetContextCurrent_, {pageSize:25});
+      else if (listArea) {
+        ringClearBatchedList_(listArea);
+        listArea.innerHTML = '<div class="empty-msg">' + fleetEscape_(fleetDeskListEmptyMessage_(0, pack.allFleet.length)) + '</div>';
+      }
+    }
     renderCalendars_();
     renderFleetSummary_();
     renderDeskTodayPanel_();
@@ -828,32 +856,87 @@
   function renderDesktopVehicleTable_(vehicles) {
     var host = document.getElementById('fleetDeskVehTable');
     if (!host) return;
-  var rows = vehicles || [];
-    var html = '<table class="ring-fleet-veh-table"><thead><tr><th>車両</th><th>状態</th><th>点検</th></tr></thead><tbody>';
-    if (!rows.length) html += '<tr><td colspan="3">該当なし</td></tr>';
-    rows.forEach(function (car) {
-      var sel = selectedVin && String(selectedVin).toUpperCase() === String(car.vin).toUpperCase() ? ' class="is-selected"' : '';
-      var active = bookingsCache.find(function (b) {
-        return b.vin === car.vin && b.status === 'out';
-      });
-      var st = active ? '貸出中' : '—';
-      html += '<tr' + sel + ' data-vin="' + fleetEscape_(car.vin) + '"><td>' + fleetEscape_(ringVehicleListDisplayName_(car)) +
+    var previous = host.querySelector('tbody');
+    if (previous) ringClearBatchedList_(previous);
+    var rows = vehicles || [];
+    host.innerHTML = '<table class="ring-fleet-veh-table"><thead><tr><th>車両</th><th>状態</th><th>点検</th></tr></thead><tbody></tbody></table>';
+    var body = host.querySelector('tbody');
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="3">' + fleetEscape_(fleetDeskListEmptyMessage_(0, fleetFleetOnly_(fleetMine_()).length)) + '</td></tr>';
+      return;
+    }
+    var outVins = new Set(ringFleetListActiveOutBookings_(profile,bookingsCache).map(b => ringNormalizeFleetVin_(b.vin)).filter(Boolean));
+    var selectedKey = ringNormalizeFleetVin_(selectedVin);
+    ringRenderInBatches_(body, rows, function (car) {
+      var key = ringNormalizeFleetVin_(car.vin);
+      var sel = selectedKey && selectedKey === key ? ' class="is-selected"' : '';
+      var st = outVins.has(key) ? '貸出中' : '—';
+      return '<tr' + sel + ' data-vin="' + fleetEscape_(car.vin) + '"><td>' + fleetEscape_(ringVehicleListDisplayName_(car)) +
         '<div style="font-size:10px;color:#64748b">' + fleetEscape_(car.vin) + '</div></td><td>' + st +
         '</td><td>' + fleetEscape_(fmtInspect_(car._nextInspect)) + '</td></tr>';
-    });
-    html += '</tbody></table>';
-    host.innerHTML = html;
+    }, fleetContextCurrent_, {tableColumns:3, pageSize:25});
   }
 
-  function markersForDay_(ymd, vehicles) {
-    var marks = [];
-    (vehicles || []).forEach(function (v) {
-      var insp = ringFleetInspectYmdForVehicle_(v);
-      if (insp === ymd) marks.push({ t: 'inspect', label: '点検' });
-      var shakenWarn = ringShakenTwoMonthsBeforeYmd_(v.nextShaken);
-      if (shakenWarn === ymd) marks.push({ t: 'shaken', label: '車検2M' });
-    });
-    return marks;
+
+  function fleetBookingComplianceHtml_(booking) {
+    if (!['reserved','confirmed','out'].includes(booking.status)) return '';
+    var today = ringFormatDateToYmdJst_(new Date());
+    var car = fleetFindVehicle_(booking.vin);
+    if (!car) return '';
+    var code = ringFleetShakenReason_(car,booking.startDate,booking.endDate,today);
+    return code ? '<p class="ring-fleet-compliance-warn">' + fleetEscape_(ringComplianceMessage_(code)) + '</p>' : '';
+  }
+
+  function fleetComplianceExcluded_(vehicles,start,end,category) {
+    var excluded = ringFilterVehiclesByCategoryTab_(vehicles,category).map(function (car) {
+      var code = ringFleetShakenReason_(car,start,end);
+      return code ? '<li>' + fleetEscape_(ringVehicleListDisplayName_(car)) + ' — ' + fleetEscape_(ringComplianceMessage_(code)) + '</li>' : '';
+    }).filter(Boolean);
+    return excluded.length ? '<details class="ring-fleet-compliance-details"><summary>車検条件で候補外（' + excluded.length +
+      '台）</summary><ul>' + excluded.join('') + '</ul></details>' : '';
+  }
+
+  function fleetComplianceForDay_(vehicles, day) {
+    var today = ringFormatDateToYmdJst_(new Date());
+    return vehicles.map(function (vehicle) {
+      var phase = ringFleetWarningPhase_(vehicle,day);
+      if (phase === 'overdue' && day !== today) phase = '';
+      return {vehicle:vehicle,phase:phase,inspection:ringFleetInspectYmdForVehicle_(vehicle) === day};
+    }).filter(function (entry) { return entry.phase || entry.inspection; });
+  }
+
+  function fleetComplianceDayHtml_(day) {
+    var entries = fleetComplianceForDay_(fleetFilteredVehicles_().vehicles,day);
+    var bookings = fleetBookingsForRange_(day,day).map(function(booking) {
+      var warning = fleetBookingComplianceHtml_(booking);
+      return warning ? '<li>' + fleetEscape_(fleetVehicleName_(booking.vin)) + warning + '</li>' : '';
+    }).filter(Boolean);
+    var labels = {pink:'車検2か月前',red:'車検1か月前',expiry:'車検満了',overdue:'車検期限超過'};
+    var today = ringFormatDateToYmdJst_(new Date());
+    if (!entries.length && !bookings.length) return '';
+    return '<section class="ring-fleet-compliance-details"><h3>' + fleetEscape_(day) + ' の車検・法定点検</h3><ul>' +
+      entries.map(function (entry) {
+        var car = entry.vehicle;
+        var expiry = ringComplianceYmd_(car.nextShaken);
+        var left = expiry ? Math.round((Date.parse(expiry) - Date.parse(today))/86400000) : null;
+        var dates = entry.phase ? labels[entry.phase] + ' · 満了日 ' + expiry +
+          (left < 0 ? ' · ' + -left + '日超過' : ' · 残り' + left + '日') : '';
+        var due = entry.inspection ? '法定点検予定日 ' + day : '';
+        return '<li><strong>' + fleetEscape_(ringVehicleListDisplayName_(car)) + '</strong> · ' +
+          fleetEscape_(fleetPlateLabelForCar_(car)) + '<br>' + fleetEscape_([dates,due].filter(Boolean).join(' ／ ')) + '</li>';
+      }).join('') + bookings.join('') + '</ul></section>';
+  }
+
+  function fleetCalendarComplianceMarks_(entries,day,desktop) {
+    var red = entries.some(function(e){return e.phase==='red' || e.phase==='expiry';});
+    var pink = entries.some(function(e){return e.phase==='pink';});
+    var last = entries.some(function(e){return e.phase==='expiry';});
+    var inspect = entries.some(function(e){return e.inspection;});
+    if (!red && !pink && !inspect) return '';
+    var content = (pink ? '<i class="pink"></i>' : '') + (red ? '<i class="red' + (last?' end':'') + '"></i>' : '') +
+      (inspect ? '<i class="inspect"></i>' : '');
+    return desktop ? '<button type="button" class="ring-fleet-compliance-lines" aria-label="車検・法定点検の対象車両" data-compliance-day="' +
+      fleetEscape_(day) + '">' + content + '</button>' : '<span class="ring-fleet-compliance-lines" aria-hidden="true">' + content + '</span>';
   }
 
   function renderCalendarInto_(hostId, classWeek, year, month) {
@@ -865,6 +948,7 @@
     var vehicles = fleetFilteredVehicles_().vehicles;
     var bookings = fleetBookingsForMonth_(y, m);
     var isMobCompact = hostId === 'fleetCalMob' && String(classWeek || '').indexOf('is-month-compact') >= 0;
+    var desktop = hostId === 'fleetCalDesk';
     var todayYmd = ringFormatDateToYmdJst_(new Date());
     var title = y + '年' + m + '月';
     var titleEl = document.querySelector('[data-cal-title="' + hostId + '"]');
@@ -882,10 +966,7 @@
         var cls = cell.ymd === todayYmd ? 'ring-fleet-cal-day is-today' : 'ring-fleet-cal-day';
         if (cell.ymd === mobSelectedYmd && hostId === 'fleetCalMob') cls += ' is-selected';
         if (hostId === 'fleetCalDesk') cls += ' is-avail-pick';
-        var mk = isMobCompact ? [] : markersForDay_(cell.ymd, vehicles);
-        var mkHtml = mk.map(function (m) {
-          return '<div class="ring-fleet-cal-marker mk-' + m.t + '">' + m.label + '</div>';
-        }).join('');
+        var mkHtml = fleetCalendarComplianceMarks_(fleetComplianceForDay_(vehicles,cell.ymd),cell.ymd,desktop);
         if (isMobCompact && fleetBookingCountOnDay_(cell.ymd, bookings)) {
           mkHtml += '<span class="ring-fleet-cal-day-mark" aria-hidden="true"></span>';
         }
@@ -901,11 +982,12 @@
         var st = String(b.status || 'reserved').toLowerCase();
         var barText = fleetCalBarLabel_(b);
         var barLabel = isMobCompact ? (bar.span >= 2 ? barText : '') : barText;
-        var tip = barText + ' · ' + fleetBookingStatusLabel_(st) + ' ' + b.startDate + '〜' + b.endDate;
+        var warning = fleetBookingComplianceHtml_(b) ? ' · 車検の警告あり' : '';
+        var tip = barText + ' · ' + fleetBookingStatusLabel_(st) + ' ' + b.startDate + '〜' + b.endDate + warning;
         html += '<button type="button" class="ring-fleet-cal-bar st-' + st + '" style="grid-column:' +
           (bar.startCol + 1) + ' / span ' + bar.span + ';" data-booking-id="' + fleetEscape_(b.bookingId) + '"' +
           ' title="' + fleetEscape_(tip) + '" aria-label="' + fleetEscape_(tip) + '">' +
-          fleetEscape_(barLabel) + '</button>';
+          (warning ? '<span aria-hidden="true">⚠ </span>' : '') + fleetEscape_(barLabel) + '</button>';
       });
       html += '</div></div>';
     });
@@ -1028,7 +1110,6 @@
   function renderCalendars_() {
     if (fleetIsDesktop_()) {
       renderDeskDualCalendar_();
-      renderCalendarInto_('fleetCalMob', 'ring-fleet-cal-mob', calYear, calMonth);
       return;
     }
     renderCalendarInto_('fleetCalMob', 'ring-fleet-cal-mob is-month-compact', calYear, calMonth);
@@ -1067,6 +1148,10 @@
   }
 
   function fleetCheckoutGate_(b) {
+    if (b) {
+      var reason = ringFleetShakenReason_(fleetFindVehicle_(b.vin),'',b.endDate);
+      if (reason) return {ok:false,error:reason};
+    }
     return typeof ringFleetCheckoutStartAllowed_ === 'function'
       ? ringFleetCheckoutStartAllowed_(b)
       : { ok: false, error: 'BOOKING_STATUS_INVALID' };
@@ -1204,7 +1289,7 @@
     var lendeeVal = fleetBookingLendee_(b);
     host.innerHTML = head + '<h4 style="margin:0 0 8px;font-size:15px;font-weight:900;">' + fleetEscape_(fleetVehicleName_(b.vin)) + '</h4>' +
       '<p style="margin:0 0 8px;font-size:12px;font-weight:700;color:#475569">下4桁：' + fleetEscape_(plate) + '<br>状態：' + fleetEscape_(stLabel) + '<br>' +
-      fleetEscape_(b.startDate) + ' 〜 ' + fleetEscape_(b.endDate) + '</p>' +
+      fleetEscape_(b.startDate) + ' 〜 ' + fleetEscape_(b.endDate) + '</p>' + fleetBookingComplianceHtml_(b) +
       '<div class="ring-fleet-field"><label for="fleetDetailLendee">貸出先</label>' +
       '<input type="text" id="fleetDetailLendee" class="fleet-detail-lendee" maxlength="60" autocomplete="off" ' +
       'placeholder="任意（例：タナカ様）" value="' + fleetEscape_(lendeeVal) + '"></div>' +
@@ -1406,6 +1491,10 @@
 
   async function fleetApplyCreateSubmitResult_(vin, startDate, endDate, extra, checkAvailability) {
     if (!fleetRequireOnline_()) return;
+    if (checkAvailability) {
+      var code = ringFleetShakenReason_(fleetFindVehicle_(vin),startDate,endDate);
+      if (code) {showToast('warning',ringComplianceMessage_(code));return;}
+    }
     var state = wizardState;
     var host = fleetCreateSubmitHost_();
     if (!state || state.kind !== 'booking' || state.busy || !host) return;
@@ -1595,6 +1684,11 @@
     var shaken = car.nextShaken ? fmtInspect_(car.nextShaken) : '---';
     var shakenWarn = ringShakenTwoMonthsBeforeYmd_(car.nextShaken);
     var notes = '';
+    var code = ringFleetShakenReason_(car,'','');
+    if (code) notes += ' · ' + ringComplianceMessage_(code);
+    var legal = ringLegalStateForToday_(car.legalInspection);
+    if (legal.overdue) notes += ' · 法定点検期限超過 ' + legal.overdue;
+    if (car.legalInspection?.review) notes += ' · 法定点検実績の確認待ち';
     if (shakenWarn) notes += ' ※車検2か月前（' + shakenWarn + '）';
     return '<p class="meta-line">' + fleetEscape_(catLabel) + ' · ' + fleetEscape_(plate) + '</p>' +
       '<p class="meta-line">次回点検：' + fleetEscape_(insp) + ' · 車検満了：' + fleetEscape_(shaken) + fleetEscape_(notes) + '</p>';
@@ -1621,7 +1715,7 @@
       '<p class="meta-line">' + fleetEscape_(catLabel) + ' · ' + fleetEscape_(plate) + '</p>' +
       '<p class="meta-line">貸出：' + fleetEscape_(b.startDate) + ' 〜 返却予定：' + fleetEscape_(b.endDate) + '</p>' +
       (lendee ? '<p class="meta-line">貸出先：' + fleetEscape_(lendee) + '</p>' : '') +
-      overdue + '</div>';
+      overdue + fleetBookingComplianceHtml_(b) + '</div>';
   }
 
   function renderDeskOutPanel_() {
@@ -1830,7 +1924,7 @@
   function renderRescheduleVinCal_(vin, excludeBookingId) {
     var weeks = ringFleetCalendarWeeksJst_(calYear, calMonth);
     var vinBookings = fleetBookingsExcludingId_(fleetBookingsForShop_(bookingsCache), excludeBookingId).filter(function (b) {
-      return String(b.vin).toUpperCase() === String(vin).toUpperCase();
+      return ringNormalizeFleetVin_(b.vin) === ringNormalizeFleetVin_(vin);
     });
     var html = '<div class="ring-fleet-vin-cal ring-fleet-cal-grid"><p class="ring-fleet-cal-month-title">' +
       calYear + '年' + calMonth + '月</p><div class="ring-fleet-cal-dow">' +
@@ -2080,7 +2174,7 @@
   function renderVinPickCalendar_(vin) {
     var weeks = ringFleetCalendarWeeksJst_(calYear, calMonth);
     var vinBookings = fleetBookingsForShop_(bookingsCache).filter(function (b) {
-      return String(b.vin).toUpperCase() === String(vin).toUpperCase();
+      return ringNormalizeFleetVin_(b.vin) === ringNormalizeFleetVin_(vin);
     });
     var html = '<div class="ring-fleet-vin-cal ring-fleet-cal-grid"><div class="ring-fleet-cal-dow">' +
       ['日','月','火','水','木','金','土'].map(function (d) { return '<span>' + d + '</span>'; }).join('') + '</div>';
@@ -2166,6 +2260,7 @@
       if (!fleetBookingsSyncOk) {
         inner += '<p class="ring-fleet-avail-warn ring-fleet-avail-offline">最新情報を取得できませんでした。結果は参考表示です。保存はできません。</p>';
       }
+      inner += fleetComplianceExcluded_(mine,wizardState.startDate,wizardState.endDate,wizardState.catFilter);
       if (!avail.length) inner += '<p class="empty-msg">この期間に空いている車両はありません</p>';
       avail.forEach(function (car) {
         var name = ringVehicleListDisplayName_(car);
@@ -2335,8 +2430,9 @@
     });
     var cat = catEl ? catEl.value : 'fleet_all';
     var avail = ringFleetSearchAvailableVehicles_(profile, mine, start, end, fleetBookingsForShop_(bookingsCache), cat);
+    var excluded = fleetComplianceExcluded_(mine,start,end,cat);
     if (!avail.length) {
-      host.innerHTML = '<p class="empty-msg" style="margin:8px 0">空いている車両はありません</p>';
+      host.innerHTML = '<p class="empty-msg" style="margin:8px 0">空いている車両はありません</p>' + excluded;
       return;
     }
     var html = '';
@@ -2344,7 +2440,7 @@
       html += '<button type="button" class="ring-fleet-avail-card" data-desk-pick="' + fleetEscape_(car.vin) + '"><strong>' +
         fleetEscape_(ringVehicleListDisplayName_(car)) + '</strong>' + fleetVehicleAvailMetaHtml_(car) + '<span class="ring-fleet-card-action">この車両で予約 →</span></button>';
     });
-    host.innerHTML = html;
+    host.innerHTML = html + excluded;
     host.querySelectorAll('[data-desk-pick]').forEach(function (card) {
       card.onclick = function () {
         openNewBookingForm_(card.getAttribute('data-desk-pick'), start, end);
@@ -2364,39 +2460,26 @@
     var y1 = calYear, m1 = calMonth;
     var nm = fleetCalNextMonth_(y1, m1);
     fleetBookingsRefreshing = true;
-    var results;
+    var result;
     try {
-      results = await Promise.all([
-        syncFleetBookingsFromServer(y1, m1, true),
-        syncFleetBookingsFromServer(nm.y, nm.m, true)
-      ]);
+      result = await syncFleetBookingsFromServer(y1, m1, true, nm);
     } catch (e) {
-      results = [{ ok: false, bookings: [], error: 'NETWORK' }, { ok: false, bookings: [], error: 'NETWORK' }];
+      result = { ok: false, bookings: [], error: 'NETWORK' };
     } finally {
       if (readGen === fleetBookingsReadGen) fleetBookingsRefreshing = false;
     }
-    var res1 = results[0], res2 = results[1];
-    if (res1 && res1.ok) fleetFreshMonths[fleetMonthKey_(y1, m1)] = true;
-    if (res2 && res2.ok) fleetFreshMonths[fleetMonthKey_(nm.y, nm.m)] = true;
     if (!fleetContextCurrent_() || readGen !== fleetBookingsReadGen) return false;
     if (loadGen != null && (loadGen !== fleetLoadGen || fleetCurrentShopId_() !== loadShop)) {
       return false;
     }
-    var mergedList = typeof loadFleetBookingsLocal_ === 'function'
-      ? loadFleetBookingsLocal_(profile)
-      : (res2.bookings && res2.bookings.length ? res2.bookings : (res1.bookings || []));
-    fleetApplyBookingsCache_(mergedList.length ? mergedList : (res1.bookings || []));
-    fleetSyncFromCache = !!((res1 && res1.fromCache && !res1.ok) || (res2 && res2.fromCache && !res2.ok));
-    var bothOk = !!(res1 && res1.ok && res2 && res2.ok);
-    if (bothOk) fleetBookingsHaveCache = true;
-    fleetBookingsSyncOk = bothOk && y1 === calYear && m1 === calMonth;
-    if (!bothOk && !quiet && typeof showToast === 'function') {
-      if (fleetSyncFromCache && (mergedList || []).length) {
-        showToast('warning', 'サーバーと同期できませんでした。自店舗の保存済み予約を表示しています。');
-      } else if ((res1 && res1.error === 'NETWORK') || (res2 && res2.error === 'NETWORK')) {
-        showToast('warning', '予約の取得に失敗しました。' + ((mergedList || []).length ? '保存済みデータを表示しています。' : ''));
-      }
-    }
+    fleetFreshMonths[fleetMonthKey_(y1, m1)] = !!result.ok;
+    fleetFreshMonths[fleetMonthKey_(nm.y, nm.m)] = !!result.ok;
+    fleetApplyBookingsCache_(result.ok ? result.bookings || [] : []);
+    fleetSyncFromCache = false;
+    fleetBookingsHaveCache = !!result.ok;
+    fleetBookingsSyncOk = !!result.ok && y1 === calYear && m1 === calMonth;
+    if (!result.ok && !quiet && typeof showToast === 'function')
+      showToast('warning','予約情報を確認できませんでした。接続を確認してください。');
     renderFleetList_(true);
     renderDetailPanel_();
     renderDeskOutPanel_();
@@ -2517,29 +2600,40 @@
     if (scrollY != null && typeof ringRestoreScrollY_ === 'function') ringRestoreScrollY_(scrollY);
   }
 
-  async function loadFleetPage_(manual) {
+  function loadFleetPage_(manual) {
+    if (fleetPendingPageLoad) return fleetPendingPageLoad;
+    const job = runFleetPageLoad_(manual);
+    fleetPendingPageLoad = job;
+    function clear() { if (fleetPendingPageLoad === job) fleetPendingPageLoad = null; }
+    job.then(clear, clear);
+    return job;
+  }
+
+  async function runFleetPageLoad_(manual) {
     if (!fleetContextCurrent_()) return;
     var loadShop = fleetCurrentShopId_();
     var loadGen = ++fleetLoadGen;
     if (manual) fleetBootSyncPending_ = false;
     if (manual && typeof showLoading === 'function') showLoading('更新中', '読み込み中…');
-    if (!fleetVehiclesDisplayable_() || manual) {
-      fleetVehiclesLoading = true;
-      if (!manual) renderFleetSummary_();
-    }
+    fleetVehiclesLoading = true;
+    fleetVehiclesSyncOk = false;
+    fleetAuthorizedVehicles = [];
+    var complianceHost = document.getElementById('fleetDeskCompliance');
+    if (complianceHost) complianceHost.replaceChildren();
+    selectedVin = ''; selectedBookingId = '';
+    closeFleetRentalHistory_();
+    closeMobDetailSheet_();
+    fleetRerenderAfterLoad_();
     var vehiclesP = typeof syncVehiclesFromServer === 'function'
-      ? syncVehiclesFromServer({ returnStatus: true }).catch(function () { return { ok: false }; })
+      ? ringSyncVehiclesForList_().catch(function () { return { ok: false }; })
       : Promise.resolve({ ok: false });
     var bookingsP = refreshBookings_(loadShop, loadGen);
     try {
       var vehiclesResult = await vehiclesP;
       if (fleetContextCurrent_() && loadGen === fleetLoadGen && fleetCurrentShopId_() === loadShop) {
         fleetVehiclesLoading = false;
-        fleetVehiclesSyncOk = !!(vehiclesResult && vehiclesResult.ok);
-        if (fleetVehiclesSyncOk) {
-          var snapKey = fleetVehicleSnapshotKey_();
-          if (snapKey) localStorage.setItem(snapKey, '1');
-        }
+        fleetVehiclesSyncOk = !!(vehiclesResult?.ok && vehiclesResult.readSerial === ringVehicleReadSerial_);
+        fleetAuthorizedVehicles = fleetVehiclesSyncOk ? vehiclesResult.authorizedVehicles.filter(row => ringServerVehicleRowMatchesProfile_(row,profile)) : [];
         renderFleetList_(true);
       }
       await bookingsP;
@@ -2565,6 +2659,12 @@
     }
     document.getElementById('backBtn').onclick = function () { location.href = fleetHomeUrl_(); };
     initCalMonth_();
+    var desktopQuery = window.matchMedia && window.matchMedia('(min-width: 960px)');
+    if (desktopQuery) {
+      var handleViewportChange = function () { if (fleetContextCurrent_()) renderFleetList_(false); };
+      if (desktopQuery.addEventListener) desktopQuery.addEventListener('change', handleViewportChange);
+      else if (desktopQuery.addListener) desktopQuery.addListener(handleViewportChange);
+    }
     mobSelectedYmd = ringFormatDateToYmdJst_(new Date());
     fleetCacheKey = 'rental_fleet:' + (profile.shopId || profile.userId || 'unknown');
 
@@ -2678,7 +2778,17 @@
         renderDetailPanel_();
         return;
       }
+      var complianceDay = ev.target.closest('[data-compliance-day]');
+      if (complianceDay) {
+        var complianceHost = document.getElementById('fleetDeskCompliance');
+        if (complianceHost) complianceHost.innerHTML = fleetComplianceDayHtml_(complianceDay.getAttribute('data-compliance-day'));
+        return;
+      }
       var calDay = ev.target.closest('[data-cal-ymd]');
+      if (calDay && calDay.closest('#fleetCalDesk')) {
+        var panel = document.getElementById('fleetDeskCompliance');
+        if (panel) panel.innerHTML = fleetComplianceDayHtml_(calDay.getAttribute('data-cal-ymd'));
+      }
       if (calDay && calDay.closest('#fleetCalMob') && !ev.target.closest('.ring-fleet-cal-bar')) {
         fleetSelectMobDay_(calDay.getAttribute('data-cal-ymd'));
         return;
@@ -2725,7 +2835,17 @@
     });
 
     if (typeof ringSetupBackgroundResync_ === 'function') {
-      ringSetupBackgroundResync_({ onResume: function () { loadFleetPage_(false); } });
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+          ++ringVehicleReadSerial_;
+          ++fleetLoadGen;
+          fleetPendingPageLoad = null;
+          fleetVehiclesSyncOk = false; fleetAuthorizedVehicles = [];
+          fleetBookingsSyncOk = false; fleetFreshMonths = {}; fleetApplyBookingsCache_([]);
+          closeFleetRentalHistory_(); closeMobDetailSheet_();
+          fleetRerenderAfterLoad_();
+        } else loadFleetPage_(false);
+      });
     }
     fleetBindDeskCalPointer_();
     var histClose = document.getElementById('fleetRentalHistoryClose');

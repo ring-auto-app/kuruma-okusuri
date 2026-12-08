@@ -11,9 +11,10 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
-  <link rel="stylesheet" href="common.css?v=20261201-v642r3" integrity="sha256-GtIALcw/uOQ0LP9Fk2JnuVOPMMxlng/ZDzQHQP+OI1E= sha256-JMKtCMAMJsfKQl93cVmakXrqqCbcK6OmGY/YfjGxDYU=">
-  <script src="app.js?v=20261201-v642r3" integrity="sha256-qxaXCf2ADaYZ9Q8UR6Okjbokaol9iRs3Np+0AxMuQNI= sha256-nY97MZ/OD7+HOQGmAp95eMCyzMstUWpIvjsKYJEpYKg=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
-  <script src="theme.js"></script>
+  <link rel="stylesheet" href="common.css?v=20261208-v68r9" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
+  <script src="app.js?v=20261208-v68r9" integrity="sha256-NKrNAC6O844o7oftFcGkLGfhsX6CWX1/Ht0735RIVFw= sha256-dvKH7Xe4tlDpvkWwyQMHunHuIspzfHGw7J5VRoSpHYk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <script src="ring-vehicle-sync.js?v=20261208-v68r9" integrity="sha256-OQO3IIydMnaTqSPWytI6VgNNLKfCORq9teIxix3hqAQ= sha256-vvB/d90Bni3aWSHisSU8pn1rB0FwJoLebRLqqa+cgTQ=" defer></script>
+  <script src="theme.js?v=20261208-v68r9" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
   <style>
     .car-vin  { font-size: 12px; color: var(--muted); font-weight: 800; line-height: 17px; }
     .car-name { font-size: 18px; font-weight: 900; color: var(--text); line-height: 34px; margin: 0 0 17px; }
@@ -162,7 +163,7 @@
       .header, .ctrl-row, .print-bar, .modal-overlay, .popup-overlay, .edit-btn { display: none !important; }
     }
   </style>
-</head>
+<style>#ringAuthorizedPaper{display:none!important}@media print{html body> :not(#ringAuthorizedPaper){display:none!important}html body>#ringAuthorizedPaper{display:block!important}}</style></head>
 <body>
   <div class="container">
     <div class="header">
@@ -195,13 +196,14 @@
       </div>
     </div>
 
+    <p id="dailyReadState" role="status" hidden></p>
     <!-- リストビュー -->
     <div id="listView" style="display:none">
       <div class="list-wrap" id="listArea"></div>
     </div>
 
     <div class="print-bar">
-      <button class="btn-print" onclick="openPrintModal()">📄 印刷 / PDF出力</button>
+      <button type="button" id="dailyPrintBtn" class="btn-print" onclick="openPrintModal()" disabled>📄 印刷 / PDF出力</button>
     </div>
   </div>
 
@@ -248,25 +250,12 @@
     const profile = typeof getCurrentProfile === "function" ? getCurrentProfile() : null;
     const currentVin = new URLSearchParams(window.location.search).get('vin') || "";
     let fetchedData = [];
+    let dailyFetchState = 'loading';
     let currentView = 'cal';
     let curYear, curMonth; // 0-indexed month
 
     function normVinDaily(v) {
       return typeof _normalize === 'function' ? _normalize(v) : String(v || '');
-    }
-
-    /** 管理車両表示用：ログイン所有者の行のみ（点検ログの VIN 検索とは別） */
-    function ringDailyHistoryResolveOwnVehicle_(vehicles, vinRaw) {
-      const prof = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
-      if (!prof || !vinRaw) return null;
-      if (typeof ringFindLocalVehicleByOwner_ === 'function') {
-        return ringFindLocalVehicleByOwner_(vinRaw, prof);
-      }
-      if (typeof ringFindLocalVehicleIndexByOwner_ === 'function') {
-        const idx = ringFindLocalVehicleIndexByOwner_(vehicles, vinRaw, prof);
-        return idx >= 0 ? vehicles[idx] : null;
-      }
-      return null;
     }
 
     /** 日付セルの YYYY-MM-DD は JST の暦日。時刻付きの場合だけ JST に変換。 */
@@ -343,25 +332,41 @@
     const itemNameMap = {};
     inspectionData.forEach(g => g.items.forEach(it => { itemNameMap[it.id] = it.name; }));
 
-    ringGuardInspectionPage_();
+    const dailyViewCurrent = ringGuardInspectionPage_();
+    const beginVehicleHeading = ringHistoryVehicleHeading_(dailyViewCurrent, () => {
+      for (const id of ['dispName','dispVin']) {
+        const field = document.getElementById(id);
+        if (field) field.textContent = '';
+      }
+    }, vehicle => {
+      document.getElementById('dispName').textContent = ringVehicleDisplayName_(vehicle);
+      document.getElementById('dispVin').textContent = 'VIN: ' + vehicle.vin;
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) beginVehicleHeading();
+      else if (dailyViewCurrent()) void refreshVehicleHeading();
+    });
+    window.addEventListener('offline', () => { beginVehicleHeading(); });
+    async function refreshVehicleHeading() {
+      const show = beginVehicleHeading();
+      const read = await ringDailyReadForView_(currentVin, {force:true});
+      if (read.state === 'loaded') await show(currentVin);
+    }
     window.addEventListener('DOMContentLoaded', () => {
       showLoading("読込中", "履歴を読み込み中…");
       (async () => {
         var back = document.getElementById('dailyHistBackLink');
         if (back) {
           if (typeof ringCameFromFleet_ === 'function' && ringCameFromFleet_(currentVin)) {
-            back.textContent = '≪レンタカー・代車管理へ戻る';
+            back.setAttribute('aria-label', 'レンタカー・代車管理へ戻る');
           }
           back.onclick = function () {
             goBackSmart(typeof ringManagedVehicleListUrl_ === 'function'
               ? ringManagedVehicleListUrl_(currentVin) : 'vehicles.html');
           };
         }
-        document.getElementById('dispVin').textContent = `VIN: ${currentVin || '未指定'}`;
-        const vehicles = loadVehicles();
-        const car = ringDailyHistoryResolveOwnVehicle_(vehicles, currentVin);
-        document.getElementById('dispName').textContent = car ? (car.model || car.nickname || "名称未設定") : "車両名未設定";
         await fetchLocalHistory();
+        if (!dailyViewCurrent()) return;
         if (new URLSearchParams(location.search).get('from') === 'rental_fleet' && typeof ringNoteFleetBackOriginForVin_ === 'function') ringNoteFleetBackOriginForVin_(currentVin);
         var cta = document.getElementById('dailyEntryCta'); if (cta && ringDailyHistoryShopInputEnabled_()) { cta.hidden = false; var b = document.getElementById('btnTodayInspection'); if (b) b.onclick = function (e) { e && e.preventDefault(); goTodayInspectionInput(); }; }
         hideLoading();
@@ -369,10 +374,14 @@
     });
 
     async function fetchLocalHistory() {
+      const showVehicleHeading = beginVehicleHeading();
       const context = ringCaptureRequestContext_();
-      const rows = await ringDailyRowsForView_(currentVin);
-      if (!ringRequestContextIsCurrent_(context)) return;
-      fetchedData = rows;
+      const result = await ringDailyReadForView_(currentVin);
+      if (!dailyViewCurrent() || !ringRequestContextIsCurrent_(context)) return;
+      dailyFetchState = result.state;
+      if (result.state === 'loaded') void showVehicleHeading(currentVin);
+      fetchedData = result.rows;
+      document.getElementById('dailyPrintBtn').disabled = dailyFetchState !== 'loaded' || !result.rows.length;
 
       const [year, month] = ringTodayIsoLocal_().split('-').map(Number);
       curYear = year;
@@ -423,6 +432,19 @@
     }
 
     function render() {
+      if (!dailyViewCurrent()) return;
+      const status = ringDailyReadStateText_(dailyFetchState);
+      if (status && !fetchedData.length) {
+        const target = document.getElementById('listArea');
+        ringClearBatchedList_(target);
+        const state = document.getElementById('dailyReadState');
+        state.textContent = status;
+        state.hidden = false;
+        for (const id of ['calView','listView']) document.getElementById(id).hidden = true;
+        return;
+      }
+      document.getElementById('dailyReadState').hidden = true;
+      for (const id of ['calView','listView']) document.getElementById(id).hidden = false;
       if (currentView === 'cal') renderCalendar();
       else renderList();
     }
@@ -531,11 +553,12 @@
       }).sort((a, b) => ringDailyHistoryDateIso_(b).localeCompare(ringDailyHistoryDateIso_(a)));
 
       if (monthData.length === 0) {
+        ringClearBatchedList_(area);
         area.innerHTML = `<div style="padding:16px;text-align:center;font-weight:800;color:var(--muted);">この月の点検記録はありません</div>`;
         return;
       }
 
-      area.innerHTML = monthData.map(item => {
+      ringRenderInBatches_(area, monthData, item => {
         const good = checkAllGood(item);
         const markCls = good === null ? '' : (good ? 'good' : 'bad');
         const markTxt = good === null ? '－' : (good ? '○' : '×');
@@ -552,7 +575,7 @@
             </a>
             ${editBtn}
           </div>`;
-      }).join('');
+      }, dailyViewCurrent);
     }
 
     // ─── 付箋ポップアップ ───
@@ -603,29 +626,29 @@
       });
     }
 
-    function executePrint() {
+    async function executePrint() {
+      if (dailyFetchState !== 'loaded' || !dailyViewCurrent()) return;
       const format = document.querySelector('input[name="pFormat"]:checked').value;
       const period = document.querySelector('input[name="pPeriod"]:checked').value;
       closePrintModal();
-
-      const vehicles = loadVehicles();
-      const car = ringDailyHistoryResolveOwnVehicle_(vehicles, currentVin);
-      const carLabel = car ? `${car.model || car.nickname || 'VIN'} (${currentVin})` : currentVin;
+      const win = window.open('', '_blank');
+      if (!win) { showToast('error','印刷画面を開けませんでした。ポップアップの設定を確認してください。'); return; }
+      const context = ringCaptureRequestContext_();
+      const closePrint = ringBindInspectionPrintWindow_(win, context);
+      win.document.body.textContent = '印刷する記録の閲覧権限を確認しています…';
+      const read = await ringDailyReadForView_(currentVin, {force:true});
+      if (!dailyViewCurrent() || !ringRequestContextIsCurrent_(context) || win.closed) { closePrint(); return; }
+      if (read.state !== 'loaded') { closePrint(); showToast('error',ringDailyReadStateText_(read.state)); return; }
+      const car = ringDailyVehicleMetadata_(currentVin);
+      const carLabel = `${car.name} ／ ${currentVin} ／ ナンバー ${car.plate}`;
       const periodLabel = { '1week': '一週間分', '1month': '一か月分', '6month': '半年分' }[period]
         || (period.startsWith('year_') ? period.replace('year_', '') + '年分' : period);
 
-      const data = filterByPeriod(fetchedData, period)
+      const data = filterByPeriod(read.serverRows || [], period)
         .sort((a, b) => new Date(a.date || a.createdAt) - new Date(b.date || b.createdAt));
 
       const body = format === 'list' ? buildListPrint(data, carLabel, periodLabel) : buildDetailPrint(data, carLabel, periodLabel);
-      const win = window.open('', '_blank');
-      if (win) {
-        const ctx = ringCaptureRequestContext_();
-        const closePrint = () => { if (!win.closed) win.close(); };
-        window.addEventListener('pagehide', closePrint, {once:true});
-        win.addEventListener('storage', () => { if (!ringRequestContextIsCurrent_(ctx)) closePrint(); });
-        window.addEventListener('ring-auth-context-changed', closePrint, {once:true});
-      }
+      win.document.open();
       win.document.write(`<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8">
           <title>車のお薬手帳</title>
         <style>
@@ -642,10 +665,11 @@
           .cat-title { font-size: 13px; font-weight: 700; border-bottom: 1px solid #ccc; margin: 10px 0 4px; }
           .item-row { display: flex; justify-content: space-between; padding: 2px 0; font-size: 12px; }
           @media print { button { display: none; } }
-        </style></head><body>${body}
-        <button onclick="window.print()" style="margin-top:16px;padding:8px 20px;font-size:14px;cursor:pointer;">🖨 印刷する</button>
+        </style><style>#ringAuthorizedPaper{display:none!important}@media print{html body> :not(#ringAuthorizedPaper){display:none!important}html body>#ringAuthorizedPaper{display:block!important}}</style></head><body>${body}
+        <button type="button" style="margin-top:16px;padding:8px 20px;font-size:14px;cursor:pointer;">🖨 印刷する</button>
         </body></html>`);
       win.document.close();
+      ringSetDailyPrintButton_(win, currentVin, data, context, closePrint);
     }
 
     function buildListPrint(data, carLabel, periodLabel) {
@@ -654,15 +678,17 @@
         const mark = good === null ? '－' : (good
           ? '<span class="good">○</span>' : '<span class="bad">×</span>');
         const summary = item.memo || (good === null ? '点検結果の詳細は未記録' : good ? '異常なし' : '確認事項あり');
-        return `<tr><td>${escapeHtml(ringDailyHistoryDateIso_(item) || '不明')}</td><td>${mark}</td><td>${escapeHtml(summary)}</td></tr>`;
+        const [shop, staff] = ringDailyReporter_(item);
+        return `<tr><td>${escapeHtml(ringDailyHistoryDateIso_(item) || '不明')}</td><td>${mark}</td><td>${escapeHtml(ringDailyMileageText_(item.mileage))}</td><td>${escapeHtml(shop)}</td><td>${escapeHtml(staff)}</td><td>${escapeHtml(summary)}</td></tr>`;
       }).join('');
       return `<h1>日常点検一覧 — ${escapeHtml(carLabel)}</h1>
         <div class="sub">対象期間：${escapeHtml(periodLabel)}　／　全 ${data.length} 件</div>
-        <table><thead><tr><th>点検日</th><th>結果</th><th>メモ</th></tr></thead><tbody>${rows}</tbody></table>`;
+        <table><thead><tr><th>点検日</th><th>結果</th><th>走行距離</th><th>入力店舗</th><th>入力担当者</th><th>メモ</th></tr></thead><tbody>${rows}</tbody></table>`;
     }
 
     function buildDetailPrint(data, carLabel, periodLabel) {
       const blocks = data.map(item => {
+        const [shop, staff] = ringDailyReporter_(item);
         let rows = '';
         inspectionData.forEach(group => {
           rows += `<div class="cat-title">【${group.cat}】</div>`;
@@ -674,6 +700,7 @@
         });
         return `<div class="record-block">
           <div class="record-date">📅 ${escapeHtml(item.date || '日付不明')}</div>
+          <p>走行距離 ${escapeHtml(ringDailyMileageText_(item.mileage))} ／ 入力店舗 ${escapeHtml(shop)} ／ 入力担当者 ${escapeHtml(staff)}</p>
           ${rows}
           ${item.memo ? `<div style="margin-top:8px;font-size:12px;color:#666;">メモ：${escapeHtml(item.memo)}</div>` : ''}
         </div>`;

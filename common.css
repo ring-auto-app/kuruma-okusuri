@@ -551,7 +551,6 @@ textarea.ring-auto-grow {
 }
 .ring-has-pending-sync #ringPendingSyncBar { display: none !important; }
 .ring-has-pending-sync #nappy-top-nav,
-.ring-has-pending-sync #displayDate { position: absolute; }
 .ring-pending-sync-banner--below-ribbons { margin-top: 64px; }
 .ring-queue-review-vehicle { border-block-start: 1px solid #cbd5e1; padding-block: 8px; }
 .ring-queue-review-row { padding: 8px 0; overflow-wrap: anywhere; }
@@ -1057,21 +1056,73 @@ textarea.ring-auto-grow {
 
 .ring-ocr-thumb-strip {
   display: none;
-  flex-wrap: wrap;
-  gap: 10px;
   width: 100%;
-  max-width: 340px;
+  max-width: 400px;
   margin: 12px auto 0;
-  justify-content: center;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+/* Shared page controls, retaining each page's existing navigation target. */
+.ring-back-control.back-link {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 44px; min-width: 56px;
+  color: var(--text); font-family: inherit; font-size: 14px;
+  font-weight: 800; line-height: 1.3; padding: 6px 8px; margin: 0; text-decoration: none;
+  border: 0; border-radius: 8px; background: transparent; vertical-align: middle;
+}
+.ring-back-control::before { content: "‹"; font-size: 20px; line-height: 1; }
+.ring-back-header > :is(h1, .title, .page-title) {
+  font-size: clamp(20px, 5vw, 24px); line-height: 1.25; max-width: 100%; white-space: normal;
+}
+.ring-back-header { min-width: 0; }
+.ring-home-heading { box-sizing: border-box; min-width: 0; padding-inline-end: 82px; }
+.ring-home-date {
+  display: block; white-space: nowrap; margin: 4px 0 0; text-align: start;
+  font-size: 12px; font-weight: 800; color: var(--muted);
+}
+.ring-home-heading .header-meta { min-width: 0; }
+.ring-home-heading :is(h1, .title, .page-title) { max-width: 100%; white-space: normal; }
+.ring-list-tail { padding: 10px 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; }
+.ring-list-tail span { font-size: 12px; font-weight: 700; color: var(--muted); }
+.ring-list-tail .btn { min-height: 44px; }
+.ring-list-tail [hidden], .ring-record-meta[hidden], .btn-print-detail[hidden] { display: none !important; }
+.ring-record-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0 0 18px; }
+.ring-record-meta > div { min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.ring-record-meta dt { color: var(--muted); font-weight: 700; font-size: 12px; }
+.ring-record-meta dd { margin: 3px 0 0; overflow-wrap: anywhere; font-weight: 700; }
+.ring-login-title { font-size: clamp(22px, 6vw, 30px); }
+.ring-login-form :is(input, button) { min-height: 44px; }
+.ring-login-form .field { margin-block-end: 14px; }
+.ring-page-save-dock .invoice-slot-row { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 6px; overflow: visible; }
+.ring-page-save-dock .invoice-slot-row .invoice-slot { width: 100%; min-width: 0; }
+.ring-sticky-save-wrap .ring-on-accent, .btn-primary { color: var(--accent-on, #fff); }
+
+@media (max-width: 520px) {
+  .ring-page-save-dock { padding-block-end: calc(94px + var(--safe-bottom)); }
+  .ring-page-save-dock .ring-sticky-save-wrap {
+    position: fixed; inset: auto 0 0; z-index: 40; margin: 0 !important;
+    padding: 8px 16px calc(8px + var(--safe-bottom));
+    background: var(--page-bg); border-top: 1px solid var(--line);
+  }
+  .ring-page-save-dock :is(input, textarea, select, summary) { scroll-margin-block-end: 95px; }
+  .ring-page-save-dock.ring-save-field-active
+    .ring-sticky-save-wrap { position: static; border-top: 0; padding-inline: 0; }
+  .ring-page-save-dock.ring-save-field-active {
+    padding-block-end: var(--safe-bottom);
+  }
+}
+@media print {
+  .ring-back-control, .ring-list-tail, .ring-sticky-save-wrap { display: none !important; }
 }
 .ring-ocr-thumb {
   position: relative;
-  width: 72px;
-  flex-shrink: 0;
+  width: 100%;
+  min-width: 0;
 }
 .ring-ocr-thumb img {
-  width: 72px;
-  height: 72px;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
   object-fit: cover;
   border-radius: 10px;
   border: 2px solid var(--line, #e0d8c8);

@@ -443,7 +443,7 @@
     function initDom_(profile, config) {
         var backBtn = document.getElementById('backBtn');
         if (backBtn) {
-            backBtn.innerText = '≪戻る';
+            backBtn.innerText = '戻る';
             backBtn.onclick = function () {
                 if (typeof goBackSmart === 'function') goBackSmart(config.homeUrl);
                 else location.href = config.homeUrl;

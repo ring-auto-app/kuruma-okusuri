@@ -11,12 +11,13 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
-  <link rel="stylesheet" href="common.css?v=20261201-v642r3" integrity="sha256-GtIALcw/uOQ0LP9Fk2JnuVOPMMxlng/ZDzQHQP+OI1E= sha256-JMKtCMAMJsfKQl93cVmakXrqqCbcK6OmGY/YfjGxDYU=">
-  <script src="app.js?v=20261201-v642r3" integrity="sha256-qxaXCf2ADaYZ9Q8UR6Okjbokaol9iRs3Np+0AxMuQNI= sha256-nY97MZ/OD7+HOQGmAp95eMCyzMstUWpIvjsKYJEpYKg=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
-  <script src="theme.js"></script>
-  <script src="owner-platform.js?v=20261201-v642r3" integrity="sha256-9NMxbN/nLqDtbnU61091juoQouSv3egfSKXP+W/svSk= sha256-mcbxkbvK1YuwqASWD5iBdNV39empv7e0QH4E3FLqWXk="></script>
-  <script src="vendor/qr/qrcode.js?v=20261201-v642r3" integrity="sha256-GK45n4EYK8nekW6cd7GV3yDMWNby1VpisIWimfG/F4A= sha256-S2Ezy7WhPs3CbPqJfQ2ve7mwgjIDLN04HoLyuvNlO18="></script>
-  <script src="owner-platform-ui.js?v=20261201-v642r3" integrity="sha256-ByH0fhs7cvQWcZ7OYwlun4q5JQIYz9xkAe5+2/dJyUU= sha256-YsCh6oItrl5TYLlhMAAYFx0hcVi1MquxuP6rBvi0gRk="></script>
+  <link rel="stylesheet" href="common.css?v=20261208-v68r9" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
+  <script src="app.js?v=20261208-v68r9" integrity="sha256-NKrNAC6O844o7oftFcGkLGfhsX6CWX1/Ht0735RIVFw= sha256-dvKH7Xe4tlDpvkWwyQMHunHuIspzfHGw7J5VRoSpHYk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <script src="ring-vehicle-sync.js?v=20261208-v68r9" integrity="sha256-OQO3IIydMnaTqSPWytI6VgNNLKfCORq9teIxix3hqAQ= sha256-vvB/d90Bni3aWSHisSU8pn1rB0FwJoLebRLqqa+cgTQ=" defer></script>
+  <script src="theme.js?v=20261208-v68r9" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
+  <script src="owner-platform.js?v=20261208-v68r9" integrity="sha256-pVDihen6uQ8UCRJc1onZON265llESVZwHBbK8wTkPeM= sha256-TT01wpxdLyIyV1gd8OGJDrsjDZumDKGe/skXK59H+64="></script>
+  <script src="vendor/qr/qrcode.js?v=20261208-v68r9" integrity="sha256-GK45n4EYK8nekW6cd7GV3yDMWNby1VpisIWimfG/F4A= sha256-S2Ezy7WhPs3CbPqJfQ2ve7mwgjIDLN04HoLyuvNlO18="></script>
+  <script src="owner-platform-ui.js?v=20261208-v68r9" integrity="sha256-EcIhWdinmjTR/BajLC7LF+6xmiVG1xXE91hB4s3meLA= sha256-aakPiuQc4iNIiN6htemj9o33z/wT9Jn4Og1V/j6M5mk="></script>
   <style>
     /* 掟：34pxグリッドと付箋デザインを完全維持 */
     :root { --sticky-odd: #fef9c3; --sticky-even: #fffbeb; }
@@ -76,7 +77,7 @@
     .car-card { padding: 10px 14px; margin-bottom: 12px; border-radius: 2px 2px 12px 2px; box-shadow: 1px 3px 6px rgba(0,0,0,0.08); line-height: 1.5; }
     .car-card:nth-child(odd) { background: var(--sticky-odd); }
     .car-card:nth-child(even) { background: var(--sticky-even); }
-    .car-header { margin-bottom: 8px; border-bottom: 1px dashed rgba(0,0,0,0.15); padding-bottom: 6px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .car-header { margin-bottom: 6px; border-bottom: 1px dashed rgba(0,0,0,0.15); padding-bottom: 5px; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,40%) auto; align-items: center; gap: 6px; }
     .ring-cloud-unsync-badge {
       display: inline-block; font-size: 10px; font-weight: 900; color: #92400e;
       background: #fef3c7; border: 1px solid #fbbf24; border-radius: 999px;
@@ -90,8 +91,9 @@
       color: var(--accent); text-decoration: none; white-space: nowrap; flex-shrink: 0;
       -webkit-tap-highlight-color: transparent;
     }
-    .car-model { font-size: 16px; font-weight: 900; color: var(--text); margin: 0; line-height: 1.2; }
-    .car-info-grid { display: flex; gap: 16px; margin-bottom: 8px; }
+    .car-model { min-width: 0; overflow-wrap: anywhere; font-size: 15px; font-weight: 900; color: var(--text); margin: 0; line-height: 1.2; }
+    .car-vin { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; line-height: 1.2; }
+    .car-info-grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px; margin-bottom: 6px; }
     .info-box { background: transparent; padding: 0; border: none; display: flex; align-items: baseline; gap: 6px; }
     .info-label { display: block; font-size: 11px; color: var(--muted); font-weight: 800; margin: 0; }
     .info-value { display: block; font-size: 13px; font-weight: 900; color: var(--text); margin: 0; }
@@ -143,7 +145,7 @@
       min-height: var(--tap-min); line-height: var(--tap-min);
     }
   </style>
-  <script src="gemini-ocr.js?v=20261201-v642r3" integrity="sha256-vfQ/T9J2Rz3GmxBqfaZxAxZ7TDFf8hMX6QZXShCcsRM= sha256-n/1Y19LcMRQM+T8mKFwa9k9vPdyffEtL2bByF/dl53Y="></script>
+  <script src="gemini-ocr.js?v=20261208-v68r9" integrity="sha256-vfQ/T9J2Rz3GmxBqfaZxAxZ7TDFf8hMX6QZXShCcsRM= sha256-n/1Y19LcMRQM+T8mKFwa9k9vPdyffEtL2bByF/dl53Y="></script>
 </head>
 <body>
   <div class="container">
@@ -193,9 +195,48 @@
     const profile = typeof getCurrentProfile === "function" ? getCurrentProfile() : safeJsonParse(localStorage.getItem('nappy_profile_v1'), null);
     const userRole = profile ? (profile.shopType || profile.role) : 'user';
     const isBizMode = (userRole === 'factory' || userRole === 'dealer');
+    const vehiclesPageContext = typeof ringCaptureRequestContext_ === 'function' ? ringCaptureRequestContext_() : null;
+    let vehiclesPageClosed = false;
+    let savedLayout = null;
+    let visibleLayout = null;
+    function vehiclesPageCurrent_() {
+      return !vehiclesPageClosed && !!vehiclesPageContext?.token && ringRequestContextIsCurrent_(vehiclesPageContext);
+    }
+    function closeVehiclesPage_(preserveLayout) {
+      if (preserveLayout) rememberVehicleListLayout_();
+      else savedLayout = null;
+      vehiclesPageClosed = true;
+      ++viewRead;
+      ++trashRead;
+      clearTimeout(vehicleSearchDebounceTimer_);
+      const panel = document.getElementById('carListArea');
+      const trash = document.getElementById('trashListArea');
+      const count = document.getElementById('userVehicleCountLabel');
+      [panel, trash, count].forEach(el => {
+        if (el) { ringClearBatchedList_(el); el.replaceChildren(); }
+      });
+      const input = document.getElementById('vehicleSearchInput');
+      if (input && !preserveLayout) input.value = '';
+    }
+    function verifyVehiclesPage_() {
+      if (vehiclesPageClosed || !vehiclesPageContext || ringRequestContextIsCurrent_(vehiclesPageContext)) return;
+      closeVehiclesPage_();
+      location.reload();
+    }
+    window.addEventListener('storage', verifyVehiclesPage_);
+    window.addEventListener('ring-auth-context-changed', verifyVehiclesPage_);
+    window.addEventListener('pagehide', () => closeVehiclesPage_(true));
+    window.addEventListener('pageshow', event => {
+      if (!event.persisted) return;
+      if (!ringRequestContextIsCurrent_(vehiclesPageContext)) { location.reload(); return; }
+      vehiclesPageClosed = false;
+      ++ringVehicleReadSerial_;
+      void refreshVisibleVehiclesView_();
+    });
 
     let vehiclesCacheKey = '';
     var trashViewActive_ = false;
+    let trashRead = 0;
     var trashRestoreBusyId_ = '';
     var vehicleSearchDebounceTimer_ = null;
     var VEHICLE_SEARCH_DEBOUNCE_MS_ = 250;
@@ -249,9 +290,11 @@
       }, VEHICLE_SEARCH_DEBOUNCE_MS_);
     }
 
+    let authorizedCars = [];
+    let viewRead = 0;
     function getFilteredVehicles() {
-      if (typeof ringLoadMyVehicles_ === 'function' && profile) {
-        var mine = ringLoadMyVehicles_(profile);
+      if (vehiclesPageCurrent_() && typeof ringLoadMyVehicles_ === 'function' && profile) {
+        var mine = authorizedCars;
         if (isBizMode && typeof ringFilterVehiclesByCategoryTab_ === 'function') {
           return ringFilterVehiclesByCategoryTab_(mine, 'managed');
         }
@@ -260,60 +303,43 @@
       return [];
     }
 
-    function getVehiclesSignature() {
-      return (typeof ringVehiclesFullSignature_ === 'function')
-        ? ringVehiclesFullSignature_(getFilteredVehicles())
-        : String(getFilteredVehicles().length);
-    }
-
     var vehiclesLoadState = 'loading';
 
-    function buildVehiclesSyncOpts(statusMsg) {
-      return {
-        cacheKey: vehiclesCacheKey,
-        refreshBtn: document.getElementById('ringRefreshVehiclesBtn'),
-        refreshLabel: '🔄 更新',
-        statusElId: 'ringVehiclesSyncStatus',
-        lastSyncElId: 'ringVehiclesLastSync',
-        statusMessage: statusMsg || '読み込み中…',
-        preserveScroll: true,
-        getSignatureFn: getVehiclesSignature,
-        renderFn: renderCars,
-        syncFn: async function () {
-          if (!profile || typeof syncVehiclesFromServer !== 'function') return { ok: false };
-          var result = await syncVehiclesFromServer({ returnStatus: true, silentToast: true });
-          if (result.error !== 'STALE_SESSION') vehiclesLoadState = result.ok ? 'loaded' : 'failed';
-          return result;
-        }
-      };
+    function rememberVehicleListLayout_() {
+      if (vehiclesLoadState === 'loaded' && visibleLayout && !trashViewActive_)
+        savedLayout = {...visibleLayout, scrollY:window.scrollY};
     }
 
-    async function loadAndRenderVehicles(isManualRefresh) {
-      var hasLocal = getFilteredVehicles().length > 0;
+    function clearAuthorizedVehicleList_() {
+      authorizedCars = [];
+      vehiclesLoadState = 'loading';
+      visibleLayout = null;
+      const panel = document.getElementById('carListArea');
+      ringClearBatchedList_(panel);
+      panel.replaceChildren();
+      updateUserVehicleCountLabel();
+    }
 
-      if (isManualRefresh) {
-        if (typeof showLoading === 'function') showLoading('更新中', '読み込み中…');
-        var update = await ringRunPageSync_(Object.assign(buildVehiclesSyncOpts('読み込み中…'), { showProgress: true }));
-        if (!hasLocal && !update.rendered) renderCars(false);
-        if (typeof hideLoading === 'function') hideLoading();
-        return;
-      }
+    function refreshVisibleVehiclesView_() {
+      return trashViewActive_ ? loadAndRenderTrashList_() : loadAndRenderVehicles();
+    }
 
-      if (hasLocal) {
-        renderCars(false);
-        if (typeof ringUpdateLastSyncLabel_ === 'function') ringUpdateLastSyncLabel_('ringVehiclesLastSync', vehiclesCacheKey);
-        if (typeof ringRunPageSync_ === 'function') {
-          ringRunPageSync_(buildVehiclesSyncOpts('読み込み中…'));
-        }
-        return;
-      }
-
-      if (typeof showLoading === 'function') showLoading('読込中', '車両情報を読み込み中…');
-      var syncResult = await ringRunPageSync_(Object.assign(buildVehiclesSyncOpts('読み込み中…'), { showProgress: true }));
-      if (!syncResult.rendered) {
-        renderCars(false);
-      }
-      if (typeof hideLoading === 'function') hideLoading();
+    async function loadAndRenderVehicles() {
+      if (!vehiclesPageCurrent_() || trashViewActive_ || document.hidden) return;
+      rememberVehicleListLayout_();
+      const request = ++viewRead;
+      clearAuthorizedVehicleList_();
+      const opts = {statusElId:'ringVehiclesSyncStatus'};
+      ringShowSyncStatus_(opts.statusElId, '読み込み中…', false);
+      const result = await ringSyncVehiclesForList_().catch(() => ({ok:false}));
+      if (request !== viewRead || !vehiclesPageCurrent_() || document.hidden) return;
+      const ok = result.ok && result.readSerial === ringVehicleReadSerial_;
+      authorizedCars = ok ? result.authorizedVehicles.filter(row => ringServerVehicleRowMatchesProfile_(row, profile)) : [];
+      vehiclesLoadState = ok ? 'loaded' : 'failed';
+      ringShowSyncStatus_(opts.statusElId, ok ? '' : '車両情報を取得できませんでした。接続を確認して更新してください。', !ok);
+      if (ok) ringSetPageSyncMeta_(vehiclesCacheKey);
+      ringUpdateLastSyncLabel_('ringVehiclesLastSync', vehiclesCacheKey);
+      renderCars(false, null, ok ? savedLayout : null);
     }
 
     window.addEventListener('DOMContentLoaded', () => {
@@ -351,18 +377,20 @@
 
       var refreshBtn = document.getElementById('ringRefreshVehiclesBtn');
       if (refreshBtn) {
-        refreshBtn.onclick = function () { loadAndRenderVehicles(true); };
+        refreshBtn.onclick = refreshVisibleVehiclesView_;
       }
 
-      if (typeof ringSetupBackgroundResync_ === 'function') {
-        ringSetupBackgroundResync_({
-          onResume: function () {
-            ringRunPageSync_(buildVehiclesSyncOpts('読み込み中…'));
-          }
-        });
-      }
-
-      window.addEventListener('online', function () { loadAndRenderVehicles(false); });
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) { void refreshVisibleVehiclesView_(); return; }
+        rememberVehicleListLayout_();
+        ++viewRead;
+        ++trashRead;
+        ++ringVehicleReadSerial_;
+        clearAuthorizedVehicleList_();
+        document.getElementById('trashListArea')?.replaceChildren();
+      });
+      window.addEventListener('offline', refreshVisibleVehiclesView_);
+      window.addEventListener('online', refreshVisibleVehiclesView_);
 
       var searchInput = document.getElementById('vehicleSearchInput');
       var searchClear = document.getElementById('vehicleSearchClear');
@@ -387,7 +415,7 @@
         trashBackBtn.onclick = function () { openTrashView_(false); };
       }
 
-      loadAndRenderVehicles(false);
+      void loadAndRenderVehicles();
     });
 
     function setMainListVisible_(visible) {
@@ -422,16 +450,21 @@
     }
 
     async function openTrashView_(showTrash) {
-      trashViewActive_ = !!showTrash;
-      setMainListVisible_(!trashViewActive_);
-      if (!trashViewActive_) {
-        renderCars(false, window.scrollY);
-        return;
-      }
-      await loadAndRenderTrashList_();
+      if (!vehiclesPageCurrent_()) return;
+      if (showTrash && !trashViewActive_) rememberVehicleListLayout_();
+      ++viewRead;
+      ++trashRead;
+      ++ringVehicleReadSerial_;
+      trashViewActive_ = showTrash;
+      clearAuthorizedVehicleList_();
+      document.getElementById('trashListArea')?.replaceChildren();
+      setMainListVisible_(!showTrash);
+      await refreshVisibleVehiclesView_();
     }
 
     async function loadAndRenderTrashList_() {
+      if (!vehiclesPageCurrent_() || !trashViewActive_ || document.hidden) return;
+      const request = ++trashRead;
       var area = document.getElementById('trashListArea');
       if (!area) return;
       area.innerHTML = '<div class="empty-msg">読込中…</div>';
@@ -439,7 +472,8 @@
         area.innerHTML = '<div class="empty-msg">ゴミ箱機能を利用できません。</div>';
         return;
       }
-      var res = await ringListTrashedVehiclesFromGas_();
+      const res = await ringListTrashedVehiclesFromGas_().catch(() => ({ok:false}));
+      if (request !== trashRead || !vehiclesPageCurrent_() || !trashViewActive_ || document.hidden) return;
       if (!res.ok) {
         area.innerHTML = '<div class="empty-msg">取得に失敗しました。</div>';
         return;
@@ -492,10 +526,7 @@
           if (typeof hideLoading === 'function') hideLoading();
           if (typeof showToast === 'function') showToast('success', '車両を復元しました');
           trashRestoreBusyId_ = '';
-          openTrashView_(false);
-          if (typeof loadAndRenderVehicles === 'function') {
-            await loadAndRenderVehicles(true);
-          }
+          await openTrashView_(false);
           return;
         }
         if (typeof hideLoading === 'function') hideLoading();
@@ -530,13 +561,16 @@
       el.style.display = '';
     }
 
-    function renderCars(showLoadOverlay, scrollYToRestore) {
+    function renderCars(showLoadOverlay, scrollYToRestore, layout) {
+      if (!vehiclesPageCurrent_()) return;
+      const request = viewRead;
       const sortType = document.getElementById('sortSelect').value;
       if (showLoadOverlay !== false && typeof showLoading === "function") {
         showLoading("読込中", "読み込み中…");
       }
 
-      setTimeout(() => {
+      requestAnimationFrame(() => {
+        if (!vehiclesPageCurrent_() || request !== viewRead || document.hidden) return;
         let vehicles = getFilteredVehicles().map(function (car) {
           return typeof ringEnrichVehicleListRow_ === 'function'
             ? ringEnrichVehicleListRow_(car)
@@ -546,6 +580,8 @@
         var searchInputEl = document.getElementById('vehicleSearchInput');
         var searchQueryRaw = searchInputEl ? String(searchInputEl.value || '') : '';
         var normalizedSearchQuery = normalizeVehicleSearchText_(searchQueryRaw);
+        const listKey = JSON.stringify([sortType, normalizedSearchQuery, isBizMode]);
+        const restored = layout && layout.key === listKey ? layout : null;
         var vehiclesBeforeSearchFilter = vehicles.length;
 
         if (normalizedSearchQuery) {
@@ -558,6 +594,8 @@
 
         const container = document.getElementById('carListArea');
         if (vehicles.length === 0) {
+          if (vehiclesLoadState === 'loaded') { visibleLayout = null; savedLayout = null; }
+          ringClearBatchedList_(container);
           var emptyMsg;
           if (vehiclesBeforeSearchFilter > 0 && normalizedSearchQuery) {
             emptyMsg = '該当する車両がありません';
@@ -582,8 +620,7 @@
         const inspectLink      = (userRole === 'user') ? 'inspection_user.html'          : 'inspection_biz.html';
         const maintInputBase   = (userRole === 'factory' || userRole === 'dealer') ? 'maintenance_input.html' : '';
 
-        let html = "";
-        vehicles.forEach(car => {
+        ringRenderInBatches_(container, vehicles, car => {
           const nextInspectDate = car._nextInspect;
           const days = typeof ringDaysUntilDate_ === 'function'
             ? ringDaysUntilDate_(nextInspectDate)
@@ -604,13 +641,14 @@
           var unsyncBadge = (typeof ringVehicleCloudUnsyncPending_ === 'function' &&
             ringVehicleCloudUnsyncPending_(car, profile))
             ? '<span class="ring-cloud-unsync-badge" title="クラウド未同期">☁️未同期</span>' : '';
-          var ownerBadge = (typeof ringOwnerPlatformUi !== 'undefined' && ringOwnerPlatformUi.ownerMarkHtml)
+          var ownerBadge = (userRole === 'user' && typeof ringOwnerPlatformUi !== 'undefined' && ringOwnerPlatformUi.ownerMarkHtml)
             ? ringOwnerPlatformUi.ownerMarkHtml(car) : '';
 
-          html += `
+          return `
             <div class="car-card">
               <div class="car-header">
                 <h2 class="car-model">${escapeHtml(displayName)}${ownerBadge}${unsyncBadge}</h2>
+                <span class="car-vin" title="${escapeHtml(car.vin)}">${escapeHtml(car.vin)}</span>
                 <a href="vehicle_info.html?vin=${encodeURIComponent(car.vin)}" class="car-info-btn">📋 車両情報</a>
               </div>
               <div class="car-info-grid">
@@ -620,7 +658,7 @@
                 </div>
                 <div class="info-box">
                   <span class="info-label">車検:</span>
-                  <span class="info-value">${typeof ringFormatVehicleDateJst_ === 'function' ? ringFormatVehicleDateJst_(car.nextShaken) : (car.nextShaken || '---')}</span>
+                  <span class="info-value">${escapeHtml(typeof ringFormatVehicleDateJst_ === 'function' ? ringFormatVehicleDateJst_(car.nextShaken) : (car.nextShaken || '---'))}${car.shakenProjectionPending ? '（反映待ち）' : car.shakenProjectionReview ? '（要確認）' : ''}</span>
                 </div>
               </div>
               <div class="btn-group">
@@ -630,12 +668,16 @@
                 ${!isBizMode ? `<a href="${inspectLink}?vin=${encodeURIComponent(car.vin)}" class="vc-btn">📋 日常点検入力</a>` : ''}
               </div>
             </div>`;
+        }, () => vehiclesPageCurrent_() && request === viewRead && !document.hidden, {
+          pageSize:25,
+          initialCount:restored?.count,
+          onCount(count) { visibleLayout = {key:listKey, count}; }
         });
-        container.innerHTML = html;
+        if (restored) window.scrollTo(0,restored.scrollY);
         updateUserVehicleCountLabel();
         if (showLoadOverlay !== false && typeof hideLoading === "function") hideLoading();
         if (scrollYToRestore != null && typeof ringRestoreScrollY_ === 'function') ringRestoreScrollY_(scrollYToRestore);
-      }, 300);
+      });
     }
 
     function escapeHtml(str) {

@@ -12,9 +12,10 @@
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
   
-  <link rel="stylesheet" href="common.css?v=20261201-v642r3" integrity="sha256-GtIALcw/uOQ0LP9Fk2JnuVOPMMxlng/ZDzQHQP+OI1E= sha256-JMKtCMAMJsfKQl93cVmakXrqqCbcK6OmGY/YfjGxDYU=">
-  <script src="app.js?v=20261201-v642r3" integrity="sha256-qxaXCf2ADaYZ9Q8UR6Okjbokaol9iRs3Np+0AxMuQNI= sha256-nY97MZ/OD7+HOQGmAp95eMCyzMstUWpIvjsKYJEpYKg=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
-  <script src="theme.js"></script>
+  <link rel="stylesheet" href="common.css?v=20261208-v68r9" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
+  <script src="app.js?v=20261208-v68r9" integrity="sha256-NKrNAC6O844o7oftFcGkLGfhsX6CWX1/Ht0735RIVFw= sha256-dvKH7Xe4tlDpvkWwyQMHunHuIspzfHGw7J5VRoSpHYk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <script src="ring-vehicle-sync.js?v=20261208-v68r9" integrity="sha256-OQO3IIydMnaTqSPWytI6VgNNLKfCORq9teIxix3hqAQ= sha256-vvB/d90Bni3aWSHisSU8pn1rB0FwJoLebRLqqa+cgTQ=" defer></script>
+  <script src="theme.js?v=20261208-v68r9" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
   
   <style>
     /* ページ固有のデザイン設定：34pxルールおよび正円チェックUIを完全維持 */
@@ -83,7 +84,7 @@
     .user-check-mark-ng  { font-size: 20px; font-weight: 900; color: #dc2626; }
     .user-check-detail   { font-size: 12px; color: #b45309; font-weight: 700; padding: 4px 0 8px 4px; }
   </style>
-</head>
+<style>#ringAuthorizedPaper{display:none!important}@media print{html body> :not(#ringAuthorizedPaper){display:none!important}html body>#ringAuthorizedPaper{display:block!important}}</style></head>
 <body>
   <div class="container">
     <div class="header">
@@ -97,10 +98,14 @@
         <div class="d-value" id="valTitle">読込中...</div>
       </div>
 
-      <div class="detail-group" id="grpReporter" style="display:none;">
-        <div class="d-label">入力店舗・入力者</div>
-        <div class="d-value d-value-small" id="valReporter"></div>
-      </div>
+      <dl class="ring-record-meta" id="dailyRecordMeta" hidden>
+        <div><dt>車両名</dt><dd id="valVehicle"></dd></div>
+        <div><dt>ナンバー（かな・番号）</dt><dd id="valPlate"></dd></div>
+        <div><dt>車台番号</dt><dd id="valVin"></dd></div>
+        <div><dt>走行距離</dt><dd id="valMileage"></dd></div>
+        <div><dt>入力店舗名</dt><dd id="valShop"></dd></div>
+        <div><dt>入力担当者名</dt><dd id="valStaff"></dd></div>
+      </dl>
 
       <div id="inspectionForm" style="margin-bottom: 34px;"></div>
 
@@ -111,11 +116,11 @@
 
       <div class="detail-group" style="margin-top: 34px; opacity: 0.6;">
         <div class="d-label">システム情報</div>
-        <div class="d-value d-value-small" id="valSystem">ログID: ---<br>VIN: ---</div>
+        <div class="d-value d-value-small" id="valSystem"></div>
       </div>
     </div>
 
-    <button class="btn-print-detail" onclick="window.print()">🖨 この点検記録を印刷 / PDF出力</button>
+    <button type="button" class="btn-print-detail" id="dailyDetailPrint" onclick="printAuthorizedDetail()" hidden disabled>🖨 この点検記録を印刷 / PDF出力</button>
   </div>
 
   <script>
@@ -143,7 +148,8 @@
       if (fromUser) {
         goBackSmart('user_inspection_history.html?vin=' + encodeURIComponent(vin));
       } else {
-        goBackSmart('daily_history.html?vin=' + encodeURIComponent(vin));
+        goBackSmart('daily_history.html?vin=' + encodeURIComponent(vin) +
+          (urlParams.get('from') === 'rental_fleet' ? '&from=rental_fleet' : ''));
       }
     };
 
@@ -191,7 +197,28 @@
       ]}
     ];
 
-    ringGuardInspectionPage_();
+    const dailyViewCurrent = ringGuardInspectionPage_();
+    let detailGeneration = 0;
+    let detailPrintReady = false;
+    function clearDailyDetail_() {
+      detailPrintReady = false;
+      document.getElementById('dailyDetailPrint').hidden = true;
+      document.getElementById('dailyDetailPrint').disabled = true;
+      document.getElementById('dailyRecordMeta').hidden = true;
+      for (const id of ['valVehicle','valPlate','valVin','valMileage','valShop','valStaff','valTitle','valMemo','valSystem','inspectionForm'])
+        document.getElementById(id).replaceChildren();
+    }
+    async function printAuthorizedDetail() {
+      const button = document.getElementById('dailyDetailPrint');
+      if (!detailPrintReady || !dailyViewCurrent()) return;
+      button.disabled = true;
+      await loadLocalDetail(true);
+      if (dailyViewCurrent() && detailPrintReady)
+        ringPrintCurrentDocument_(window, () => dailyViewCurrent() && detailPrintReady);
+    }
+    window.addEventListener('beforeprint', function () {
+      if ((!dailyViewCurrent() || !detailPrintReady) && document.getElementById('dailyRecordMeta')) clearDailyDetail_();
+    });
     window.addEventListener('DOMContentLoaded', () => {
       // ログイン権限に応じたテーマカラー設定
       if (profile) {
@@ -218,29 +245,36 @@
     /**
      * ローカルまたは GAS から点検情報を読み込み表示（C-04）
      */
-    async function loadLocalDetail() {
+    async function loadLocalDetail(forPrint = false) {
+      const generation = ++detailGeneration;
+      clearDailyDetail_();
       showLoading("読込中", "読み込み中…");
 
       try {
         const context = ringCaptureRequestContext_();
-        const rows = await ringDailyRowsForView_(vin);
-        if (!ringRequestContextIsCurrent_(context)) return;
-        const targetLog = rows.find(row => String(row.log_id || row.logId) === String(logId));
+        const read = await ringDailyReadForView_(vin, {force:forPrint});
+        if (!dailyViewCurrent() || generation !== detailGeneration || !ringRequestContextIsCurrent_(context)) return;
+        const targetLog = (forPrint ? read.serverRows || [] : read.rows).find(row => String(row.log_id || row.logId) === String(logId));
 
-        const grpReporter = document.getElementById('grpReporter');
         if (targetLog) {
           const dateStr = targetLog.date || "日付不明";
           const titleStr = targetLog.title || "タイトルなし";
           document.getElementById('valTitle').textContent = `${dateStr}\n${titleStr}`;
 
-          if (targetLog.inputShopName || targetLog.inputStaffName) {
-            grpReporter.style.display = '';
-            document.getElementById('valReporter').textContent = [
-              targetLog.inputShopName ? ('店舗: ' + targetLog.inputShopName) : '',
-              targetLog.inputStaffName ? ('入力者: ' + targetLog.inputStaffName) : ''
-            ].filter(Boolean).join(' / ');
-          } else {
-            grpReporter.style.display = 'none';
+          const vehicle = ringDailyVehicleMetadata_(vin);
+          const [shop, staff] = ringDailyReporter_(targetLog);
+          for (const [id, value] of Object.entries({
+            valVehicle:vehicle.name, valPlate:vehicle.plate, valVin:targetLog.vin || vin,
+            valMileage:ringDailyMileageText_(targetLog.mileage), valShop:shop, valStaff:staff
+          })) document.getElementById(id).textContent = value;
+          document.getElementById('dailyRecordMeta').hidden = false;
+          if (vehicle.name === '取得できません' && read.state === 'loaded') {
+            ringSyncVehiclesForList_().then(function (result) {
+              if (!result.ok || !dailyViewCurrent() || generation !== detailGeneration) return;
+              const fetchedVehicle = ringDailyVehicleMetadata_(vin);
+              document.getElementById('valVehicle').textContent = fetchedVehicle.name;
+              document.getElementById('valPlate').textContent = fetchedVehicle.plate;
+            });
           }
 
           document.getElementById('valMemo').textContent = targetLog.memo || "（メモなし）";
@@ -272,9 +306,7 @@
 
             USER_ITEMS.forEach(item => {
               const val = targetLog.userChecks ? targetLog.userChecks[item.id] : null;
-              // userChecksがない旧データはmemoから判定
-              const isNG = val === 'NG' || (!targetLog.userChecks && targetLog.memo &&
-                targetLog.memo.includes(`・${item.name}`));
+              const isNG = val === 'NG';
               const markHtml = isNG
                 ? `<span class="user-check-mark-ng">×</span>`
                 : `<span class="user-check-mark-ok">${val === "OK" ? "○" : "未確認"}</span>`;
@@ -312,11 +344,12 @@
             } else { const note = document.createElement('p'); note.textContent = '点検写真を表示できません。'; formContainer.appendChild(note); }
           }
 
+          if (!dailyViewCurrent() || generation !== detailGeneration) return;
+          detailPrintReady = read.state === 'loaded';
+          document.getElementById('dailyDetailPrint').hidden = !detailPrintReady;
+          document.getElementById('dailyDetailPrint').disabled = !detailPrintReady;
         } else {
-          document.getElementById('valTitle').textContent = "データが見つかりません";
-          document.getElementById('valMemo').textContent = "該当のログは保存されていません。";
-          document.getElementById('valSystem').textContent = `ログID: ${logId} ／ VIN: ${vin}`;
-          document.getElementById('grpReporter').style.display = 'none';
+          document.getElementById('valTitle').textContent = ringDailyReadStateText_(read.state) || '該当する点検記録がありません。';
         }
       } finally {
         hideLoading();

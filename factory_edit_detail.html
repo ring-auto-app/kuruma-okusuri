@@ -12,9 +12,10 @@
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
   
-  <link rel="stylesheet" href="common.css?v=20261201-v642r3" integrity="sha256-GtIALcw/uOQ0LP9Fk2JnuVOPMMxlng/ZDzQHQP+OI1E= sha256-JMKtCMAMJsfKQl93cVmakXrqqCbcK6OmGY/YfjGxDYU=">
-  <script src="app.js?v=20261201-v642r3" integrity="sha256-qxaXCf2ADaYZ9Q8UR6Okjbokaol9iRs3Np+0AxMuQNI= sha256-nY97MZ/OD7+HOQGmAp95eMCyzMstUWpIvjsKYJEpYKg=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
-  <script src="theme.js"></script>
+  <link rel="stylesheet" href="common.css?v=20261208-v68r9" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
+  <script src="app.js?v=20261208-v68r9" integrity="sha256-NKrNAC6O844o7oftFcGkLGfhsX6CWX1/Ht0735RIVFw= sha256-dvKH7Xe4tlDpvkWwyQMHunHuIspzfHGw7J5VRoSpHYk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <script src="ring-vehicle-sync.js?v=20261208-v68r9" integrity="sha256-OQO3IIydMnaTqSPWytI6VgNNLKfCORq9teIxix3hqAQ= sha256-vvB/d90Bni3aWSHisSU8pn1rB0FwJoLebRLqqa+cgTQ=" defer></script>
+  <script src="theme.js?v=20261208-v68r9" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
   <script src="car-add-date.js"></script>
   
   <style>
@@ -98,6 +99,11 @@
         <select id="inTitle" required></select>
         <div id="errTitle" style="display:none; color:#dc2626; font-size:12px; font-weight:800; margin-top:4px;">⚠ 整備区分を選択してください</div>
       </div>
+      <div class="field" id="legalInspectionBlock" hidden>
+        <label class="label" for="inLegalInspectionDue">実施した法定点検の予定日</label>
+        <input id="inLegalInspectionDue" type="date" aria-describedby="legalDueHelp">
+        <p id="legalDueHelp">車両情報に表示される予定日を入力します。判断できない場合は空欄で保存してください。</p>
+      </div>
       <div class="field" id="shakenExpiryBlock" style="display:none;">
         <span class="label shaken-expiry-label">車検満了日</span>
         <div class="era-date-row">
@@ -148,8 +154,13 @@
     }
 
     window.addEventListener('DOMContentLoaded', () => {
+      field('inTitle').addEventListener('change',refreshLegalInspectionField);
       loadAndRenderEditDetail();
     });
+
+    function refreshLegalInspectionField() {
+      field('legalInspectionBlock').hidden = field('inTitle').value !== '法定点検';
+    }
 
     function ringEditDetailFindCachedLog_() {
       return typeof ringDetailFindAuthorizedLog_ === 'function'
@@ -160,7 +171,7 @@
     let editContext = null;
     // Only edited fields and a user-selected photo may survive a permission check.
     // This page's memory is also the lifetime limit for the draft.
-    const editableFields = ['inVin', 'inMileage', 'inTitle', 'inParts', 'inMemo',
+    const editableFields = ['inVin', 'inMileage', 'inTitle', 'inParts', 'inMemo', 'inLegalInspectionDue',
                             'expiryYear', 'expiryMonth', 'expiryDay'];
     let initialValues = null;
     let pendingDraft = null;
@@ -198,6 +209,7 @@
       document.getElementById('dispDate').textContent = '---';
       document.getElementById('expirySeirekiPreview').textContent = '';
       document.getElementById('shakenExpiryBlock').style.display = 'none';
+      field('legalInspectionBlock').hidden = true;
       document.querySelectorAll(editControls).forEach(function (el) {
         el.setAttribute('disabled', 'disabled');
         if (el.classList && el.classList.contains('photo-btn')) el.style.display = 'none';
@@ -232,6 +244,8 @@
       } else {
         document.getElementById("inTitle").value = targetLog.title || "";
       }
+      field('inLegalInspectionDue').value = targetLog.legalInspectionDue || '';
+      refreshLegalInspectionField();
       document.getElementById("inParts").value = targetLog.parts || "";
       document.getElementById("inMemo").value = targetLog.memo || "";
       if (typeof ringInitAutoGrowTextareas === 'function') ringInitAutoGrowTextareas();
@@ -254,6 +268,7 @@
           else field(id).value = value;
         }
         field('shakenExpiryBlock').style.display = field('inTitle').value === '車検' ? '' : 'none';
+        refreshLegalInspectionField();
         ringEditGetShakenValue_();
         selectedPhoto = draft.file;
         if (draft.photoData) showEditedPhoto(draft.photoData);
@@ -282,7 +297,7 @@
         return null;
       }
       let result;
-      try { result = await syncMaintenanceHistoryForVin(vin); }
+      try { result = await syncMaintenanceHistoryForVin(vin, {logId}); }
       catch (_) { result = {ok:false, error:'NETWORK'}; }
       if (generation !== ringDetailLoadGeneration_) return null;
       if (!matchesEditTarget(context)) { ringEditDetailBlockSave_(); return null; }
@@ -387,6 +402,9 @@
         };
         if (String(document.getElementById('inTitle').value || '').trim() === '車検') {
           updatePayload.nextShaken = ringEditGetShakenValue_();
+          updatePayload.expectedNextShaken = allowed.nextShaken || '';
+          updatePayload.shakenCorrectionGeneration = allowed.shakenCorrectionGeneration || '';
+          updatePayload.shakenCorrectionOperation = ringGenerateQueueItemId_();
         }
 
         const correctionPayload = {
@@ -400,17 +418,48 @@
           partsPhoto: document.getElementById('inPartsPhotoBase64').value || ''
         };
 
+        if (correctionPayload.title === '法定点検') correctionPayload.legalInspectionDue = field('inLegalInspectionDue').value;
+        if (!ringIsDemoGasOffline_() && (allowed.title === '車検' || correctionPayload.title === '車検')) {
+          if (!allowed.historyCorrectionRevision) {
+            showToast('error', '車検訂正に対応するサーバーへ更新して、記録を開き直してください。');
+            return;
+          }
+          const context = ringCaptureRequestContext_();
+          const profile = ringSnapshotProfileForFlush_(getCurrentProfile());
+          const payload = {...correctionPayload,expectedCorrectionRevision:allowed.historyCorrectionRevision,
+            shakenCorrectionOperation:updatePayload.shakenCorrectionOperation || ringGenerateQueueItemId_()};
+          if (correctionPayload.title === '車検') {
+            payload.nextShaken = updatePayload.nextShaken;
+            payload.shakenCorrectionGeneration = updatePayload.shakenCorrectionGeneration;
+          }
+          const id = await ringStoreDurableMaintenance_('correct_log_v68r7',payload,profile,context);
+          if (!stillEditing()) return;
+          const result = navigator.onLine === false ? null : await ringSendDurableMaintenance_(id,context).catch(() => null);
+          if (!stillEditing()) return;
+          const detail = ringComplianceMessage_(result?.code || result?.receipt?.compliance);
+          if (result?.status === '確認待ち') {
+            showToast('warning', detail || '訂正の確認が必要です。ホームの未送信データを確認してください。');
+            return;
+          }
+          showToast(result?.acknowledged ? 'success' : 'info', detail ||
+            (result?.acknowledged ? '変更しました。' : '訂正内容を端末に保存しました。接続後に再送します。'));
+          const target = 'factory_detail.html?vin='+encodeURIComponent(vinNew)+'&log_id='+encodeURIComponent(logId);
+          setTimeout(() => stillEditing() && location.replace(target),1800);
+          return;
+        }
         let updateSaved = false;
+        let updateReceipt;
+        let correctionReceipt;
         try {
           if (typeof updateMaintenanceLogOnServer === 'function') {
-            await updateMaintenanceLogOnServer(updatePayload);
+            updateReceipt = await updateMaintenanceLogOnServer(updatePayload);
           } else if (typeof sendToGAS_Safe === 'function') {
-            await sendToGAS_Safe('update_log', updatePayload);
+            updateReceipt = await sendToGAS_Safe('update_log', updatePayload);
           }
           updateSaved = true;
           if (!stillEditing()) return;
           if (typeof sendToGAS_Safe === 'function') {
-            await sendToGAS_Safe('correct_log', correctionPayload);
+            correctionReceipt = await sendToGAS_Safe('correct_log', correctionPayload);
           }
           if (!stillEditing()) return;
           if (typeof syncMaintenanceHistoryForVin === 'function') {
@@ -423,6 +472,14 @@
           }
           if (!stillEditing()) return;
           const destVin = encodeURIComponent(vinNew);
+          const compliance = correctionReceipt?.compliance || updateReceipt?.compliance;
+          if (compliance === 'pending') enqueueRetry('update_log',updatePayload,profile,undefined,'unknown');
+          const detail = ringComplianceMessage_(compliance);
+          if (detail) {
+            showToast('info',detail);
+            setTimeout(() => stillEditing() && location.replace('factory_detail.html?vin='+destVin+'&log_id='+logId),2200);
+            return;
+          }
           if (typeof showRingSavedSplash === 'function') {
             showRingSavedSplash({
               variant: 'success',
@@ -455,7 +512,8 @@
         }
       } catch (err) {
         console.error(err);
-        if (typeof showToast === 'function') showToast('error', '保存中にエラーが発生しました');
+        if (matchesEditTarget(submitContext) && typeof showToast === 'function')
+          showToast('error', '訂正内容を保存できませんでした。入力内容を確認してください。');
       } finally {
         hideLoading();
         if (typeof window !== 'undefined') window.__ringSaving = false;

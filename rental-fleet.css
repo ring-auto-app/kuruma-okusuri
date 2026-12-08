@@ -1769,3 +1769,31 @@ button.ring-fleet-avail-card { display:block; width:100%; min-width:0; box-sizin
 
 .ring-fleet-veh-card .car-model { min-width: 0; overflow-wrap: anywhere; }
 .ring-fleet-veh-card .ring-fleet-info-link { margin-inline-start: auto; flex: none; align-self: flex-start; padding: 4px 8px; min-height: 32px; }
+
+
+.ring-fleet-compliance-lines {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 14px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+}
+button.ring-fleet-compliance-lines { cursor: pointer; }
+.ring-fleet-compliance-lines i { display: block; }
+.ring-fleet-compliance-lines .pink, .ring-fleet-compliance-lines .red { height: 3px; width: 100%; }
+.ring-fleet-compliance-lines .pink, .ring-fleet-legend-swatch.shaken-pink { background: #ec80aa; }
+.ring-fleet-compliance-lines .red, .ring-fleet-legend-swatch.shaken-red { background: #c81e3b; }
+.ring-fleet-compliance-lines .red.end { border-inline-end: 5px solid #781529; border-radius: 0 5px 5px 0; }
+.ring-fleet-compliance-lines .inspect, .ring-fleet-legend-swatch.legal {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #17774b;
+}
+.ring-fleet-compliance-warn { color: #982032; font-weight: 700; font-size: .8rem; margin: 3px 0; }
+.ring-fleet-compliance-details { margin-block: .5rem; font-size: .85rem; }
+.ring-fleet-compliance-details li { margin-block: .25rem; }

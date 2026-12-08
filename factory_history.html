@@ -12,11 +12,12 @@
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
   
-  <link rel="stylesheet" href="common.css?v=20261201-v642r3" integrity="sha256-GtIALcw/uOQ0LP9Fk2JnuVOPMMxlng/ZDzQHQP+OI1E= sha256-JMKtCMAMJsfKQl93cVmakXrqqCbcK6OmGY/YfjGxDYU=">
-  <script src="app.js?v=20261201-v642r3" integrity="sha256-qxaXCf2ADaYZ9Q8UR6Okjbokaol9iRs3Np+0AxMuQNI= sha256-nY97MZ/OD7+HOQGmAp95eMCyzMstUWpIvjsKYJEpYKg=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
-  <script src="theme.js"></script>
-  <script src="owner-platform.js?v=20261201-v642r3" integrity="sha256-9NMxbN/nLqDtbnU61091juoQouSv3egfSKXP+W/svSk= sha256-mcbxkbvK1YuwqASWD5iBdNV39empv7e0QH4E3FLqWXk="></script>
-  <script src="owner-platform-ui.js?v=20261201-v642r3" integrity="sha256-ByH0fhs7cvQWcZ7OYwlun4q5JQIYz9xkAe5+2/dJyUU= sha256-YsCh6oItrl5TYLlhMAAYFx0hcVi1MquxuP6rBvi0gRk="></script>
+  <link rel="stylesheet" href="common.css?v=20261208-v68r9" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
+  <script src="app.js?v=20261208-v68r9" integrity="sha256-NKrNAC6O844o7oftFcGkLGfhsX6CWX1/Ht0735RIVFw= sha256-dvKH7Xe4tlDpvkWwyQMHunHuIspzfHGw7J5VRoSpHYk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <script src="ring-vehicle-sync.js?v=20261208-v68r9" integrity="sha256-OQO3IIydMnaTqSPWytI6VgNNLKfCORq9teIxix3hqAQ= sha256-vvB/d90Bni3aWSHisSU8pn1rB0FwJoLebRLqqa+cgTQ=" defer></script>
+  <script src="theme.js?v=20261208-v68r9" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
+  <script src="owner-platform.js?v=20261208-v68r9" integrity="sha256-pVDihen6uQ8UCRJc1onZON265llESVZwHBbK8wTkPeM= sha256-TT01wpxdLyIyV1gd8OGJDrsjDZumDKGe/skXK59H+64="></script>
+  <script src="owner-platform-ui.js?v=20261208-v68r9" integrity="sha256-EcIhWdinmjTR/BajLC7LF+6xmiVG1xXE91hB4s3meLA= sha256-aakPiuQc4iNIiN6htemj9o33z/wT9Jn4Og1V/j6M5mk="></script>
   
   <style>
     /* ページ固有のスタイル設定（34pxグリッドと付箋デザインを完全維持） */
@@ -196,6 +197,10 @@
     let targetVin = '';
     let myShopId  = '';
     let factoryHistorySyncDone_ = false;
+    const historyListCurrent = ringProtectHistoryList_(() => {
+      allLogs = [];
+      for (const id of ['historyList', 'suggestionBox', 'ring-history-vis-host']) document.getElementById(id)?.replaceChildren();
+    });
 
     function loadLogsFromCache_() {
       allLogs = (typeof getMaintenanceLogsByVin === "function")
@@ -231,6 +236,7 @@
     function renderFactoryEmptyState_(kind, customMsg) {
       var listContainer = document.getElementById('historyList');
       if (!listContainer) return;
+      ringClearBatchedList_(listContainer);
       var msgs = {
         fetching: '履歴を読み込み中…',
         empty: 'この車両の整備履歴はまだ登録されていません',
@@ -270,8 +276,8 @@
         return;
       }
 
-      var prevSig = typeof ringMaintenanceLogsSignature_ === 'function'
-        ? ringMaintenanceLogsSignature_(allLogs)
+      var prevSig = typeof ringMaintenanceLogsFullSignature_ === 'function'
+        ? ringMaintenanceLogsFullSignature_(allLogs)
         : '';
       var cacheKey = typeof ringFactoryVinSearchCacheKey_ === 'function'
         ? ringFactoryVinSearchCacheKey_(targetVin)
@@ -287,6 +293,7 @@
       } catch (eSync) {
         syncResult = { ok: false };
       }
+      if (!historyListCurrent()) return;
 
       if (typeof ringShowSyncStatus_ === 'function') {
         ringShowSyncStatus_('factoryHistorySyncStatus', '', false);
@@ -301,8 +308,8 @@
         }
         updateFactoryLastSyncLabel_();
         loadLogsFromCache_();
-        var newSig = typeof ringMaintenanceLogsSignature_ === 'function'
-          ? ringMaintenanceLogsSignature_(allLogs)
+        var newSig = typeof ringMaintenanceLogsFullSignature_ === 'function'
+          ? ringMaintenanceLogsFullSignature_(allLogs)
           : prevSig;
         if (allLogs.length === 0) {
           renderFactoryEmptyState_('empty');
@@ -429,6 +436,7 @@
 
     // フィルター・年を適用して再描画
     function applyFilter() {
+      if (!historyListCurrent()) return;
       const filterKey  = document.getElementById('filterSelect').value;
       const selectedYear = document.getElementById('yearSelect').value;
 
@@ -497,7 +505,10 @@
       if (!targetVin || !window.ringOwnerPlatformUi || typeof window.ringOwnerPlatformUi.mountHistoryListVisibility !== 'function') return;
       var host = document.getElementById('ring-history-vis-host');
       if (!host) return;
-      window.ringOwnerPlatformUi.mountHistoryListVisibility(host, targetVin, ringFactoryDisplayedLogs_, applyFilter);
+      window.ringOwnerPlatformUi.mountHistoryListVisibility(host, targetVin, ringFactoryDisplayedLogs_, function () {
+        loadLogsFromCache_();
+        applyFilter();
+      });
     }
 
     const INSPECT_ITEM_NAMES = {
@@ -526,12 +537,12 @@
     function renderList(logs) {
       const listContainer = document.getElementById('historyList');
       if (logs.length === 0) {
+        ringClearBatchedList_(listContainer);
         listContainer.innerHTML = `<div class="empty-msg">該当する履歴がありません。</div>`;
         return;
       }
 
-        let html = "";
-        logs.forEach((log, index) => {
+        ringRenderInBatches_(listContainer, logs, (log, index) => {
           const colorClass = `note-${index % 4}`;
 
           // 認証・指定バッジ
@@ -570,7 +581,7 @@
               + (log.parts ? '<div class="ring-maint-part">' + escapeHtml('・' + log.parts) + '</div>' : '');
           }
 
-          html += `
+          return `
             <a href="factory_detail.html?vin=${encodeURIComponent(targetVin)}&log_id=${encodeURIComponent(log.log_id)}" class="history-card ${colorClass}">
               <div class="card-header">
                 <div class="header-left">
@@ -584,9 +595,7 @@
               ${bodyHtml}
             </a>
           `;
-        });
-
-      listContainer.innerHTML = html;
+        }, historyListCurrent);
     }
   </script>
 </body>

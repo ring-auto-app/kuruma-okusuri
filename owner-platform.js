@@ -68,19 +68,28 @@
     claimTransfer: function (p) { return gasPost('owner_claim_transfer', p); },
     claimWithShakenOcr: function (p) { return gasPost('owner_claim_shaken_ocr', p); },
     archivePreflight: function (vin) { return gasPost('owner_archive_preflight', { vin: vin }); },
-    setHistoryVisibility: function (logId, visibility) {
-      return gasPost('owner_set_history_visibility', { log_id: logId, visibility: visibility });
+    setHistoryVisibility: function (log, visibility) {
+      if (!log || !Number.isSafeInteger(log.visibilityRevision)) return Promise.reject(new Error('HISTORY_VISIBILITY_SERVER_UPGRADE_REQUIRED'));
+      return global.ringQueueHistoryVisibility_('owner_set_history_visibility_v68', {
+        vin: log.vin, log_id: log.log_id, visibility: visibility, expectedRevision: log.visibilityRevision
+      });
     },
-    bulkHistoryVisibility: function (vin, logIds, visibility) {
-      return gasPost('owner_bulk_history_visibility', { vin: vin, log_ids: logIds, visibility: visibility });
+    bulkHistoryVisibility: function (vin, logs, visibility) {
+      if (logs.some(function (log) { return !Number.isSafeInteger(log.visibilityRevision); }))
+        return Promise.reject(new Error('HISTORY_VISIBILITY_SERVER_UPGRADE_REQUIRED'));
+      return global.ringQueueHistoryVisibility_('owner_bulk_history_visibility_v68', {
+        vin: vin, log_ids: logs.map(function (log) { return log.log_id; }), visibility: visibility,
+        expectedRevisions: logs.map(function (log) { return log.visibilityRevision; })
+      });
     },
     setDefaultVisibility: function (visibility) {
       return gasPost('owner_set_user_prefs', { defaultHistoryVisibility: visibility });
     },
+    getDefaultVisibility: function () { return gasPost('owner_get_user_prefs'); },
     registerFavoriteShop: function (opts) { return gasPost('owner_register_favorite_shop', opts || {}); },
     unregisterFavoriteShop: function (opts) { return gasPost('owner_unregister_favorite_shop', opts || {}); },
-    archiveVehicle: function (vin, choice) {
-      return gasPost('owner_archive_vehicle', { vin: vin, privateDisclosureChoice: choice || 'keep_private' });
+    archiveVehicle: function (vin, choice, revision) {
+      return gasPost('owner_archive_vehicle', { vin: vin, privateDisclosureChoice: choice || 'keep_private', privateDisclosureRevision: revision });
     },
     getTransferNotices: function () { return gasPost('owner_get_transfer_notices', {}); },
     respondTransferNotice: function (noticeId, noticeAction, extra) {

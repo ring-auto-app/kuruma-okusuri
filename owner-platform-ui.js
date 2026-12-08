@@ -160,14 +160,17 @@
 
   async function archiveVehicleWithPreflight(vin) {
     if (!active() || !vin) return false;
+    var context = global.ringCaptureRequestContext_();
     var pre = await OP.archivePreflight(vin);
+    if (!global.ringRequestContextIsCurrent_(context)) return false;
     if (!pre || !pre.success) throw new Error('登録状況を取得できませんでした');
     var choices = [['keep_private', '非公開のまま外す']];
-    if (pre.needsDisclosurePrompt) choices.push(['disclose_private', '自分の期間の履歴を公開して外す']);
+    if (pre.needsDisclosurePrompt && pre.privateDisclosureRevision) choices.push(['disclose_private', '自分の期間の履歴 ' + pre.privateCount + ' 件を公開して外す']);
     choices.push([null, '操作を中止']);
     var choice = await ownerDialog('登録車両から外す', '履歴は過去の車両に残ります。公開すると、車台番号で検索した利用者がその履歴を閲覧できます。', choices);
-    if (!choice) return false;
-    var res = await OP.archiveVehicle(vin, choice);
+    if (!choice || !global.ringRequestContextIsCurrent_(context)) return false;
+    var res = await OP.archiveVehicle(vin, choice, pre.privateDisclosureRevision);
+    if (!global.ringRequestContextIsCurrent_(context)) return false;
     if (res && res.success && typeof global.syncVehiclesFromServer === 'function') await global.syncVehiclesFromServer();
     return res;
   }
@@ -269,6 +272,10 @@
     });
   }
 
+  function visibilitySaveError_(error) {
+    return global.ringGasPermanentErrorMessage_(error && error.message) || '公開設定の保存を確認できません。最新の履歴を確認してください。';
+  }
+
   function bulkPrivateCheckboxState_(logs) {
     var editable = filterEditableVisibilityLogs_(logs);
     if (!editable.length) return { show: false };
@@ -294,19 +301,22 @@
     var ids = editable.map(function (l) { return l.log_id; });
     var vis = makePrivate ? 'private' : 'public';
     var verb = makePrivate ? '非公開' : '公開';
-    if (!confirm('表示中の変更可能な整備履歴 ' + ids.length + ' 件を一括で' + verb + 'にしますか？')) return false;
+    var records = editable.map(function (l) {
+      return [l.date || '', l.title || '整備', l.log_id].filter(Boolean).join(' / ');
+    }).join('\n');
+    if (!confirm('車台番号 ' + vin + '\n表示中の整備履歴 ' + ids.length + ' 件を' + verb + 'にします。\n\n' + records)) return false;
+    var context = global.ringCaptureRequestContext_();
+    var saved = false;
     try {
-      var res = await OP.bulkHistoryVisibility(vin, ids, vis);
-      if (!res || res.success !== true || res.updated !== ids.length) throw new Error('PARTIAL');
-      if (vis === 'private' && typeof OP.purgeSensitiveCaches === 'function') OP.purgeSensitiveCaches();
-      if (typeof global.syncMaintenanceHistoryForVin === 'function') await global.syncMaintenanceHistoryForVin(vin);
-      editable.forEach(function (l) { l.visibility = vis; });
-      return true;
+      await OP.bulkHistoryVisibility(vin, editable, vis);
+      saved = true;
     } catch (eBulk) {
-      global.showToast('error', '変更結果を確認できません。履歴を再取得してください。');
-      if (typeof global.syncMaintenanceHistoryForVin === 'function') await global.syncMaintenanceHistoryForVin(vin);
-      return false;
+      if (global.ringRequestContextIsCurrent_(context)) global.showToast('error', visibilitySaveError_(eBulk));
     }
+    if (!global.ringRequestContextIsCurrent_(context)) return false;
+    await global.syncMaintenanceHistoryForVin(vin, {force:true});
+    if (saved && global.ringRequestContextIsCurrent_(context)) global.showToast('success', '公開設定を保存しました');
+    return global.ringRequestContextIsCurrent_(context);
   }
 
   /** @param {HTMLElement} host */
@@ -331,7 +341,9 @@
         var wantPrivate = toggle.checked;
         var prevIndet = toggle.indeterminate;
         toggle.disabled = true;
+        var context = global.ringCaptureRequestContext_();
         var ok = await applyBulkVisibilityChange_(vin, host._ringVisGetLogs(), wantPrivate);
+        if (!global.ringRequestContextIsCurrent_(context) || !toggle.isConnected) return;
         if (!ok) {
           var st = bulkPrivateCheckboxState_(host._ringVisGetLogs());
           syncBulkPrivateCheckboxUi_(toggle, st);
@@ -371,32 +383,14 @@
     if (!log || !log.log_id) return;
     var el = document.getElementById('ring-log-vis-toggle');
     if (!el) return;
-    if (el._ringVisWired) return;
-    el._ringVisWired = true;
-    el.addEventListener('change', async function () {
-      var wantPrivate = el.checked;
-      var vis = wantPrivate ? 'private' : 'public';
-      el.disabled = true;
-      var context = global.ringCaptureRequestContext_();
-      var generation = global.ringDetailLoadGeneration_;
-      function current() {
-        return global.ringRequestContextIsCurrent_(context) && generation === global.ringDetailLoadGeneration_;
-      }
-      try {
-        var result = await OP.setHistoryVisibility(log.log_id, vis);
-        if (!current()) return;
-        if (!result || result.success !== true) throw new Error('SAVE_FAILED');
-        if (vis === 'private') OP.purgeSensitiveCaches();
-        global.showToast('success', '公開設定を保存しました');
-      } catch (_) {
-        if (!current()) return;
-        global.showToast('error', '公開設定の保存を確認できません。再取得してください。');
-      }
+    var generation = global.ringDetailLoadGeneration_;
+    wireVisibilityCheckbox_(el, log, function () {
+      return generation === global.ringDetailLoadGeneration_;
+    }, async function () {
       if (typeof global.ringDetailBlockPage_ === 'function') {
-        await global.ringReloadAuthorizedDetail_(vin, log.log_id);
+        await global.ringReloadAuthorizedDetail_(vin, log.log_id, {force:true});
       } else {
-        var sync = await global.syncMaintenanceHistoryForVin(vin);
-        if (!current()) return;
+        var sync = await global.syncMaintenanceHistoryForVin(vin, {force:true});
         var fresh = await ringRefreshLogVisibilityFromCache_(log, vin, sync);
         if (fresh && typeof onUpdated === 'function') onUpdated(fresh);
         else global.location.reload();
@@ -404,44 +398,69 @@
     });
   }
 
+  // Like the v64 intent controller, the visible checkbox can move ahead of the
+  // last confirmed value. Only a receipt advances the revision used to send.
+  function wireVisibilityCheckbox_(el, log, viewCurrent, refresh) {
+    if (!el || !log || el._ringVisWired) return;
+    el._ringVisWired = true;
+    var context = global.ringCaptureRequestContext_();
+    var confirmed = log.visibility;
+    var revision = log.visibilityRevision;
+    var target = confirmed;
+    var timer;
+    var sending = false;
+    function current() {
+      return el.isConnected && viewCurrent() && global.ringRequestContextIsCurrent_(context);
+    }
+    el.addEventListener('change', function () {
+      target = el.checked ? 'private' : 'public';
+      clearTimeout(timer);
+      if (!sending) timer = setTimeout(send, 160);
+    });
+    async function send() {
+      if (!current() || target === confirmed) return;
+      sending = true;
+      el.setAttribute('aria-busy', 'true');
+      try {
+        while (current() && target !== confirmed) {
+          var requested = target;
+          var receipt = await OP.setHistoryVisibility(Object.assign({}, log, {visibilityRevision:revision}), requested);
+          confirmed = receipt.visibility;
+          revision = receipt.receipts[0].revision;
+        }
+        if (current()) global.showToast('success', '公開設定を保存しました');
+      } catch (error) {
+        if (current()) {
+          var message = visibilitySaveError_(error);
+          if (target !== requested) message += ' 最後の切替は再取得後に行ってください。';
+          global.showToast('error', message);
+        }
+      } finally {
+        if (current()) {
+          el.disabled = true;
+          await refresh();
+        }
+      }
+    }
+  }
+
   async function loadHistoryPhotoIfNeeded(log, vin, img) {
     if (log && img) await global.ringShowMaintenancePhoto_(log, img);
   }
 
   async function appendOwnerSettings(menuEl) {
-    if (!menuEl || menuEl.querySelector('#ring-owner-pref-public')) return;
+    if (!menuEl || menuEl.querySelector('#ring-sub-invite-link')) return;
     try { if (!await OP.ready() || !menuEl.isConnected) return; }
     catch (err) { return; }
-    if (menuEl.querySelector('#ring-owner-pref-public')) return;
+    if (menuEl.querySelector('#ring-sub-invite-link')) return;
     var block = document.createElement('div');
     block.className = 'settings-group';
-    block.innerHTML = '<div class="settings-group-title">🔒 整備履歴の公開設定</div>' +
+    block.innerHTML = '<div class="settings-group-title">車両の管理</div>' +
       '<ul class="settings-list">' +
-      '<li><a href="history_visibility_settings.html">設定画面を開く</a></li>' +
-      '<li><a href="#" id="ring-owner-pref-public">新規履歴を公開で保存（既定）</a></li>' +
-      '<li><a href="#" id="ring-owner-pref-private">新規履歴を非公開で保存</a></li>' +
       '<li><a href="user_past_vehicles.html">過去の車両</a></li>' +
       '<li><a href="#" id="ring-sub-invite-link">副ユーザーを招待（QR）</a></li>' +
       '</ul>';
     menuEl.insertBefore(block, menuEl.firstChild);
-    var pub = block.querySelector('#ring-owner-pref-public');
-    var prv = block.querySelector('#ring-owner-pref-private');
-    function bindPreference(link, value, label) {
-      link.onclick = async function (e) {
-        e.preventDefault();
-        if (block.dataset.saving) return;
-        block.dataset.saving = '1';
-        try {
-          await OP.setDefaultVisibility(value);
-          try { global.localStorage.setItem('ring_owner_default_vis', value === 'private' ? '非公開' : '公開'); } catch (eLS) { /* ignore */ }
-          global.showToast('success', label);
-        }
-        catch (err) { global.showToast('error', '初期設定を保存できませんでした。再試行してください。'); }
-        finally { delete block.dataset.saving; }
-      };
-    }
-    bindPreference(pub, 'public', '新規履歴は公開が既定です');
-    bindPreference(prv, 'private', '新規履歴は非公開が既定です');
     var subL = block.querySelector('#ring-sub-invite-link');
     if (subL) subL.onclick = async function (e) {
       e.preventDefault();
@@ -517,6 +536,7 @@
     promptFleetOwnerOnVehicleAdd: promptFleetOwnerOnVehicleAdd,
     archiveVehicleWithPreflight: archiveVehicleWithPreflight,
     filterEditableVisibilityLogs: filterEditableVisibilityLogs_,
+    wireVisibilityCheckbox: wireVisibilityCheckbox_,
     historyVisibilityUiState: ringHistoryVisibilityUiState_,
     historyVisibilityLabel: ringHistoryVisibilityLabel_,
     syncHistoryVisibilityRowDom: function (rowEl, log) {
