@@ -12,7 +12,11 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - run: node release/build.cjs . "$RUNNER_TEMP/ring-site"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Stage allowlisted release bytes
+        run: rm -rf "${{ runner.temp }}/ring-site" && node release/build.cjs . "${{ runner.temp }}/ring-site"
       - uses: actions/upload-pages-artifact@v4
         with:
           path: ${{ runner.temp }}/ring-site
