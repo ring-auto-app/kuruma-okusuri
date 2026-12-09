@@ -12,10 +12,10 @@
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
   
-  <link rel="stylesheet" href="common.css?v=20261209-v68r9-preview-fix4" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
-  <script src="app.js?v=20261209-v68r9-preview-fix4" integrity="sha256-QY4MUuhRz7z8uECwy7DtNtoLXONhhku6/hZ5MNatCA0= sha256-dwt+Xn/S7uPdfCadDMRJOXpqnGsBdUDBScHSrYlzStk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
-  <script src="ring-vehicle-sync.js?v=20261209-v68r9-preview-fix4" integrity="sha256-bWNv9j71B64jw6uCmBb9mAZZZ/WzYJwUHumoMCAbKDE= sha256-zGw7pU8CNm/mQlTOTV5iopZTWe0EoHvKIsdXpb9Q7Zo=" defer></script>
-  <script src="theme.js?v=20261209-v68r9-preview-fix4" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
+  <link rel="stylesheet" href="common.css?v=20261209-v68r9-preview-fix5" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
+  <script src="app.js?v=20261209-v68r9-preview-fix5" integrity="sha256-QhWLA5Pi0yuaDf/PZ2qoek26ZM5gZTtJGGHpRXpk9QY= sha256-APNIM+1ZIejPedhfIrxd6BdQsciYYrSFl4E5soOnWZs=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <script src="ring-vehicle-sync.js?v=20261209-v68r9-preview-fix5" integrity="sha256-bWNv9j71B64jw6uCmBb9mAZZZ/WzYJwUHumoMCAbKDE= sha256-zGw7pU8CNm/mQlTOTV5iopZTWe0EoHvKIsdXpb9Q7Zo=" defer></script>
+  <script src="theme.js?v=20261209-v68r9-preview-fix5" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
   
   <style>
     /* 掟1適用：34pxグリッド設計。色指定はすべて変数化 */
@@ -143,8 +143,8 @@
       border-radius: 6px; display: none;
     }
   </style>
-<script src="owner-platform.js?v=20261209-v68r9-preview-fix4" integrity="sha256-pVDihen6uQ8UCRJc1onZON265llESVZwHBbK8wTkPeM= sha256-TT01wpxdLyIyV1gd8OGJDrsjDZumDKGe/skXK59H+64="></script>
-<script src="owner-platform-ui.js?v=20261209-v68r9-preview-fix4" integrity="sha256-EcIhWdinmjTR/BajLC7LF+6xmiVG1xXE91hB4s3meLA= sha256-aakPiuQc4iNIiN6htemj9o33z/wT9Jn4Og1V/j6M5mk="></script>
+<script src="owner-platform.js?v=20261209-v68r9-preview-fix5" integrity="sha256-pVDihen6uQ8UCRJc1onZON265llESVZwHBbK8wTkPeM= sha256-TT01wpxdLyIyV1gd8OGJDrsjDZumDKGe/skXK59H+64="></script>
+<script src="owner-platform-ui.js?v=20261209-v68r9-preview-fix5" integrity="sha256-EcIhWdinmjTR/BajLC7LF+6xmiVG1xXE91hB4s3meLA= sha256-aakPiuQc4iNIiN6htemj9o33z/wT9Jn4Og1V/j6M5mk="></script>
 <style>#ringAuthorizedPaper{display:none!important}@media print{html body> :not(#ringAuthorizedPaper){display:none!important}html body>#ringAuthorizedPaper{display:block!important}}</style></head>
 <body>
   <div class="container">
@@ -200,6 +200,7 @@
     let currentSearchQuery = '';  // 現在の検索クエリ
     let baseLogsCache = [];        // サジェスト用にログをキャッシュ
     let historyPreview;
+    let historyViewGeneration = 0;
     let displayedLogs = null;
     function clearDisplayedHistory() {
       baseLogsCache = [];
@@ -210,18 +211,18 @@
       }
     }
     const historyListCurrent = ringProtectHistoryList_(() => {
+      ++historyViewGeneration;
       historyPreview?.cancel();
       displayedLogs = [];
+      historyFetchState='loading';
       beginVehicleHeading();
       clearDisplayedHistory();
-    });
+    }, manualRefreshHistory);
     const beginVehicleHeading = ringHistoryVehicleHeading_(historyListCurrent, () => {
       document.getElementById('carInfo').textContent = '';
     }, vehicle => {
       document.getElementById('carInfo').textContent = 'マイカー: ' + ringVehicleDisplayName_(vehicle) + ' (VIN: ' + vehicle.vin + ')';
-    });
-    document.addEventListener('visibilitychange', () => { if (document.hidden) beginVehicleHeading(); });
-    window.addEventListener('offline', () => { beginVehicleHeading(); });
+    }, true);
 
     let historyCacheKey = 'user_history:' + targetVin;
     let historyFetchState = 'loading';
@@ -237,6 +238,7 @@
     function buildHistorySyncOpts(forceMsg) {
       return {
         cacheKey: historyCacheKey,
+        viewGeneration: historyViewGeneration,
         refreshBtn: document.getElementById('ringRefreshHistoryBtn'),
         refreshLabel: '🔄 更新',
         statusElId: 'ringHistorySyncStatus',
@@ -247,10 +249,12 @@
         renderFn: renderHistory,
         renderFailure: function () { renderHistory(false); },
         syncFn: async function () {
+          const generation = historyViewGeneration;
+          const current = () => generation === historyViewGeneration && historyListCurrent() && !document.hidden;
           let settled=false;
           function makePreview() {
             return historyPreview=ringDisplayPreview_('own-history',_normalize(targetVin),rows=>{
-              if (settled || !historyListCurrent() || document.hidden) return false;
+              if (settled || !current()) return false;
               displayedLogs=historyRows().filter(row=>!isMaintenanceLogType(row))
                 .concat(ringOwnMaintenancePreviewLogs_(rows,getCurrentProfile()));
               historyFetchState='cached';
@@ -265,8 +269,9 @@
           const cached=historyFetchState==='loaded' || historyFetchState==='cached' ? null : makePreview().load();
           const finishVehicleHeading = beginVehicleHeading(targetVin);
           const result = await syncMaintenanceHistoryForVin(targetVin);
-          if (!historyListCurrent()) return result;
+          if (!current()) return result;
           if (!result.ok && !ringPreviewDenied_(result.gasError || result.error)) await cached;
+          if (!current()) return result;
           settled=true;
           if (result.ok && (historyPreview || makePreview()).authorize(result.lease,result.logs)) {
             displayedLogs=getLogsByVin(targetVin).filter(row=>!isMaintenanceLogType(row)).concat(result.logs);
@@ -278,7 +283,7 @@
             historyFetchState='failed';
             clearDisplayedHistory();
           }
-          void finishVehicleHeading?.(result.ok);
+          void finishVehicleHeading?.(result.ok, result.gasError || result.error);
           return result;
         }
       };

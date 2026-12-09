@@ -688,7 +688,7 @@ function ringRequestContextIsCurrent_(ctx) {
 const RING_PREVIEW_PREFIX_ = 'ring_preview_v1:';
 // Display cache is session-scoped (no wall-clock display TTL). Delta checkpoint
 // reuse keeps its own window inside ring-vehicle-sync.js.
-const RING_PREVIEW_DISPLAY_VERSION_ = '20261209-v68r9-preview-fix4';
+const RING_PREVIEW_DISPLAY_VERSION_ = '20261209-v68r9-preview-fix5';
 const RING_PREVIEW_SESSION_MARK_ = 'ring_preview_display_session_v1';
 const RING_PREVIEW_DISPLAY_VERSION_KEY_ = 'ring_preview_display_version_v1';
 const RING_PREVIEW_REVOCATION_ = 'ring-preview-revoked';
@@ -1012,9 +1012,10 @@ function ringDisplayPreview_(kind, target, paint, clear, targetVin) {
         });
     }
     return {
-        async load() {
+        async load(preloaded) {
             const read=++revision;
-            const entry = await ringPreviewRead_(ticket);
+            const entry = preloaded || await ringPreviewRead_(ticket);
+            if (preloaded && entry.key.entry !== (await ticket.key)?.entry) return false;
             if (!active || read!==revision || !entry || !ringPreviewValid_(entry,vin)) return false;
             const rows=ringPreviewFilterRows_(entry,entry.rows);
             if (paint(rows) === false) return false;
@@ -1065,6 +1066,20 @@ function ringOwnMaintenancePreviewLogs_(rows,profile) {
 }
 function ringMaintenancePreviewKind_(log) {
     return (getCurrentProfile()?.shopId ? 'shop-' : 'own-') + (log ? 'log' : 'history');
+}
+
+async function ringReadMaintenanceDetailPreview_(vin, logId) {
+    const key = _normalize(vin);
+    const sources = [
+        {kind:ringMaintenancePreviewKind_(true), target:JSON.stringify([key,String(logId)])},
+        {kind:ringMaintenancePreviewKind_(false), target:key}
+    ];
+    const [detail,list] = await Promise.all(sources.map(async source=>({
+        ...source, entry:await ringPreviewRead_(ringPreviewTicket_(source.kind,source.target))
+    })));
+    // A later list snapshot supersedes an older detail, including removal.
+    if (list.entry && (!detail.entry || list.entry.started > detail.entry.started)) return list;
+    return detail.entry ? detail : null;
 }
 
 function ringNotifyRequestContextChanged_() {
@@ -2945,7 +2960,7 @@ async function ringRunPageSync_(opts) {
     var cacheKey = String(opts.cacheKey || "");
     if (!cacheKey || typeof opts.syncFn !== "function") return { ok: false, rendered: false };
     var context = ringCaptureRequestContext_();
-    var syncKey = JSON.stringify([cacheKey, context.epoch]);
+    var syncKey = JSON.stringify([cacheKey, context.epoch, opts.viewGeneration ?? null]);
     var pending = ringPageSyncInFlight_.get(syncKey);
     if (pending) return pending;
 
@@ -3571,7 +3586,9 @@ function ringHistoryPageEmergencyClear_(preserveBfDraft) {
     }
 }
 
-function ringProtectHistoryList_(clear) {
+let ringHistoryViewResumesInPlace_ = false;
+function ringProtectHistoryList_(clear, resume) {
+    if (resume) ringHistoryViewResumesInPlace_ = true;
     const context = ringCaptureRequestContext_();
     let closed = false;
     function close() {
@@ -3586,9 +3603,18 @@ function ringProtectHistoryList_(clear) {
     window.addEventListener('storage', check);
     window.addEventListener('ring-auth-context-changed', check);
     window.addEventListener('pagehide', close);
-    window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+    function restore() {
+        if (!resume || !ringRequestContextIsCurrent_(context)) { location.reload(); return; }
+        if (!closed || document.hidden) return;
+        closed = false;
+        void resume();
+    }
+    window.addEventListener('pageshow', event => { if (event.persisted) restore(); });
     document.addEventListener('visibilitychange', function () {
-        if (!closed && !document.hidden) {
+        if (resume) {
+            if (document.hidden && !closed) close();
+            else if (!document.hidden) restore();
+        } else if (!closed && !document.hidden) {
             close();
             location.reload();
         }
@@ -3620,14 +3646,15 @@ if (typeof window !== 'undefined' && window.addEventListener) {
         if (event.persisted) {
             if (typeof window.ringDetailPageReloadAfterBfCache_ === 'function') {
                 window.ringDetailPageReloadAfterBfCache_();
-            } else if (reloadHistoryOnRestore) {
+            } else if (reloadHistoryOnRestore && !ringHistoryViewResumesInPlace_) {
                 location.reload();
             }
         }
     });
     if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('visibilitychange', function () {
         var active = ringDetailActiveTarget_;
-        if (!document.hidden && active && active.mode !== 'factory_edit' && typeof window.ringDetailPageReloadAfterBfCache_ === 'function') {
+        if (!document.hidden && (active ? active.mode !== 'factory_edit' : ringDetailPreviewShown_) &&
+            typeof window.ringDetailPageReloadAfterBfCache_ === 'function') {
             window.ringDetailPageReloadAfterBfCache_();
         }
     });
@@ -3695,6 +3722,8 @@ function ringDetailMessageSaveFailed_() {
 let ringDetailPreview_;
 let ringDetailPreviewShown_ = false;
 async function ringReloadAuthorizedDetail_(vin, logId, options) {
+    const previous = ringDetailPreviewShown_ && ringDetailTargetMatches_(vin,logId)
+        ? ringDetailFindAuthorizedLog_(vin,logId) : null;
     var generation = ++ringDetailLoadGeneration_;
     var context = ringCaptureRequestContext_();
     if (!ringDetailPreviewShown_) window.ringDetailBlockPage_('履歴の閲覧権限を確認しています…');
@@ -3707,22 +3736,20 @@ async function ringReloadAuthorizedDetail_(vin, logId, options) {
         ringRequestContextIsCurrent_(context);
     async function loadPreview() {
         const key=_normalize(vin);
-        for (const [kind,target] of [[ringMaintenancePreviewKind_(true),JSON.stringify([key,logId])],[ringMaintenancePreviewKind_(false),key]]) {
+        const source=await ringReadMaintenanceDetailPreview_(key,logId);
+        if (!source || !active() || concluded) return false;
+        ringDetailPreview_?.cancel();
+        ringDetailPreview_=ringDisplayPreview_(source.kind,source.target,rows=>{
             if (!active() || concluded) return false;
-            ringDetailPreview_?.cancel();
-            ringDetailPreview_=ringDisplayPreview_(kind,target,rows=>{
-                if (!active() || concluded) return false;
-                const row=ringOwnMaintenancePreviewLogs_(rows,getCurrentProfile()).find(r=>r.log_id===String(logId) && _normalize(r.vin)===key);
-                if (!row) return false;
-                ringDetailPreviewShown_=true;
-                options.paintPreview(row);
-            },()=>{
-                ringDetailPreviewShown_=false;
-                window.ringDetailBlockPage_('履歴の閲覧権限を確認しています…');
-            });
-            if (await ringDetailPreview_.load()) return true;
-        }
-        return false;
+            const row=ringOwnMaintenancePreviewLogs_(rows,getCurrentProfile()).find(r=>r.log_id===String(logId) && _normalize(r.vin)===key);
+            if (!row) return false;
+            ringDetailPreviewShown_=true;
+            options.paintPreview(row);
+        },()=>{
+            ringDetailPreviewShown_=false;
+            window.ringDetailBlockPage_('履歴の閲覧権限を確認しています…');
+        });
+        return ringDetailPreview_.load(source.entry);
     }
     const pending=options?.paintPreview && !ringDetailPreviewShown_ ? loadPreview() : null;
     var result;
@@ -3745,7 +3772,8 @@ async function ringReloadAuthorizedDetail_(vin, logId, options) {
         return;
     }
     ringDetailPreviewShown_=true;
-    window.ringDetailRerenderAuthorized_(log);
+    if (!previous || !ringDetailTargetMatches_(vin,logId) || JSON.stringify(previous) !== JSON.stringify(log))
+        window.ringDetailRerenderAuthorized_(log);
 }
 
 async function ringPrintAuthorizedDetail_() {
@@ -3894,7 +3922,10 @@ async function syncMaintenanceHistoryForVin(vin, options) {
         if (id && !logs.length) void ringPreviewRevoke_(preview);
         else {
             const own=ringOwnMaintenancePreviewLogs_(logs,getCurrentProfile());
-            void ringPreviewSave_(lease,own);
+            // Publish the display copy before the caller renders navigation links.
+            await ringPreviewSave_(lease,own);
+            if (!ringRequestContextIsCurrent_(context) || ringHistoryReads_.get(key) !== request ||
+                !ringPreviewValid_(lease,key)) return {ok:false,error:'STALE_SESSION',logs:[],empty:false};
         }
         return {
             ok: true,
@@ -7822,28 +7853,53 @@ async function ringReadAuthorizedVehicleForVin_(vin, withLease = false) {
     return withLease ? {vehicle,lease:result.lease} : vehicle;
 }
 
-function ringHistoryVehicleHeading_(current, clear, paint) {
+function ringHistoryVehicleHeading_(current, clear, paint, preview = false) {
     let generation = 0;
     let displayed = '';
     let stop;
-    function reset() { stop?.(); displayed = ''; clear(); }
+    let watcher;
+    function reset() { stop?.(); watcher?.cancel(); displayed = ''; clear(); }
+    function show(vehicle) {
+        const signature = JSON.stringify([vehicle.vin, ringVehicleDisplayName_(vehicle)]);
+        if (signature !== displayed) { paint(vehicle); displayed = signature; }
+    }
     return function begin(vin) {
         const request = ++generation;
         const active = () => request === generation && current() && !document.hidden;
         if (!vin || !active()) { reset(); return; }
         // Start both reads independently; the caller still controls the history/daily gate.
-        const lookup = ringReadAuthorizedVehicleForVin_(vin,true).catch(() => null);
-        return async function finish(allowed) {
+        const key = _normalize(vin);
+        const lookup = preview ? ringSyncVehiclesForList_().catch(error=>({ok:false,error}))
+            : ringReadAuthorizedVehicleForVin_(vin,true).catch(() => null);
+        let cached;
+        if (preview && !displayed) {
+            watcher?.cancel();
+            watcher = ringDisplayPreview_('vehicles','',rows=>{
+                if (!active()) return false;
+                const row = ringVehiclePreviewRows_(rows,getCurrentProfile()).find(vehicle=>_normalize(vehicle.vin)===key);
+                if (!row) return false;
+                show(row);
+            }, reset, key);
+            cached = watcher.load();
+        }
+        return async function finish(allowed, error) {
             if (!active()) return;
-            if (!allowed) { reset(); return; }
+            if (!allowed && (!preview || ringPreviewDenied_(error))) { reset(); return; }
             const found = await lookup;
             if (!active()) return;
-            if (!found?.vehicle || !ringPreviewValid_(found.lease,_normalize(vin))) { reset(); return; }
-            const {vehicle,lease}=found;
-            const signature = JSON.stringify([vehicle.vin, ringVehicleDisplayName_(vehicle)]);
-            if (signature !== displayed) { paint(vehicle); displayed = signature; }
+            if (preview && !found?.ok) {
+                if (ringPreviewDenied_(found?.error)) reset();
+                return;
+            }
+            const vehicle = preview ? found.authorizedVehicles.find(row=>_normalize(row.vin)===key) : found?.vehicle;
+            if (!vehicle || !ringPreviewValid_(found.lease,key)) { reset(); return; }
+            if (!allowed) return;
+            await cached;
+            if (!active() || !ringPreviewValid_(found.lease,key) || (preview && found.readSerial !== ringVehicleReadSerial_)) return;
+            watcher?.cancel();
+            show(vehicle);
             stop?.();
-            stop=lease && ringWatchPreview_(lease,[],_normalize(vin),reset);
+            stop=found.lease && ringWatchPreview_(found.lease,[],key,reset);
         };
     };
 }
