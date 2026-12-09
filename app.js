@@ -683,6 +683,390 @@ function ringRequestContextIsCurrent_(ctx) {
     return !!ctx && ctx.scope === now.scope && ctx.epoch === now.epoch;
 }
 
+// Display only. Never feed these rows into edit bases, the retry queue, or a
+// vehicle delta cursor. No fallback to old unscoped localStorage rows.
+const RING_PREVIEW_PREFIX_ = 'ring_preview_v1:';
+// Display cache is session-scoped (no wall-clock display TTL). Delta checkpoint
+// reuse keeps its own window inside ring-vehicle-sync.js.
+const RING_PREVIEW_DISPLAY_VERSION_ = '20261209-v68r9-preview-fix4';
+const RING_PREVIEW_SESSION_MARK_ = 'ring_preview_display_session_v1';
+const RING_PREVIEW_DISPLAY_VERSION_KEY_ = 'ring_preview_display_version_v1';
+const RING_PREVIEW_REVOCATION_ = 'ring-preview-revoked';
+const RING_PREVIEW_ROSTER_ = 'ring_preview_vehicle_acl_v1:';
+const ringPreviewRosters_ = new Map();
+function ringPreviewBootDisplaySession_() {
+    // Keep display rows in this tab. Only authorization fences and the vehicle
+    // roster are shared, so a new tab cannot clear another tab's display.
+    try {
+        if (sessionStorage.getItem(RING_PREVIEW_SESSION_MARK_) === '1' &&
+            sessionStorage.getItem(RING_PREVIEW_DISPLAY_VERSION_KEY_) === RING_PREVIEW_DISPLAY_VERSION_) return;
+        for (const key of Object.keys(sessionStorage)) {
+            if (key.startsWith(RING_PREVIEW_PREFIX_)) sessionStorage.removeItem(key);
+        }
+        sessionStorage.setItem(RING_PREVIEW_SESSION_MARK_, '1');
+        sessionStorage.setItem(RING_PREVIEW_DISPLAY_VERSION_KEY_, RING_PREVIEW_DISPLAY_VERSION_);
+    } catch (_) { /* storage unavailable */ }
+}
+if (typeof window !== 'undefined') ringPreviewBootDisplaySession_();
+
+async function ringPreviewHash_(value) {
+    const bytes = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value));
+    return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+}
+function ringPreviewRole_(p) {
+    return JSON.stringify([p?.role || '',p?.staffId || '',p?.canEditManagedVehicles ?? null]);
+}
+function ringPreviewUsesVehicleAcl_(kind) {
+    // Managed-vehicle roster applies only to vehicle-management data.
+    // Maintenance history visibility is decided by the history API itself.
+    return kind === 'vehicles' || kind === 'daily' || kind === 'calendar' || kind === 'rental-history';
+}
+function ringPreviewTicket_(kind, target = '') {
+    const context = ringCaptureRequestContext_();
+    const profile = getCurrentProfile();
+    const role = ringPreviewRole_(profile);
+    const started = Date.now();
+    const vehicleAcl = ringPreviewUsesVehicleAcl_(kind);
+    const current = () => !!context.token && !!profile?.userId && !ringIsDemoSession_({token:context.token,profile}) &&
+        ringRequestContextIsCurrent_(context) && ringPreviewRole_(getCurrentProfile()) === role;
+    const vin = kind.endsWith('-log') ? JSON.parse(target)[0] : /^(daily|shop-history|own-history|rental-history)$/.test(kind) ? target : '';
+    const key = current() ? Promise.all([
+        ringPreviewHash_(JSON.stringify([context.scope,role])),
+        ringPreviewHash_(JSON.stringify([GAS_URL,context.mode,profile.userId,profile.shopId || '',profile.shopType || '']))
+    ]).then(([scope,principal])=>{
+        const key={
+            fence:RING_PREVIEW_PREFIX_+scope+':!',
+            roster:RING_PREVIEW_ROSTER_+principal,
+            entry:RING_PREVIEW_PREFIX_+scope+':'+kind+(target?':'+encodeURIComponent(target):'')
+        };
+        // Capture the ACL generation known before this request leaves.
+        if (ticket.baseGen == null) ticket.baseGen = ringPreviewRoster_(key)?.gen || 0;
+        return key;
+    }).catch(()=>null) : Promise.resolve(null);
+    const ticket={key,current,started,vin,vehicleAcl,baseGen:null,kind};
+    return ticket;
+}
+function ringPreviewFence_(key) {
+    return Number(localStorage.getItem(key) || 0);
+}
+function ringPreviewDenied_(error) {
+    const code = String(error?.gasResponse?.error || error?.error || error?.message || error || '');
+    return /^(AUTH(?:_|$)|SESSION_|USER_DIRECTORY_|STALE_SESSION|PREVIEW_EXPIRED|FLEET_SHOP_REQUIRED|VEHICLE_NOT_REGISTERED)|DENIED|FORBIDDEN/i.test(code);
+}
+function ringPreviewRoster_(key) {
+    let stored;
+    try { stored = JSON.parse(localStorage.getItem(key.roster) || 'null'); } catch (_) { /* optional storage */ }
+    const memory = ringPreviewRosters_.get(key.roster);
+    if (!stored) return memory;
+    if (!memory) return stored;
+    const storedGen = Number(stored.gen) || 0;
+    const memoryGen = Number(memory.gen) || 0;
+    return storedGen >= memoryGen ? stored : memory;
+}
+function ringPreviewRosterGen_(key) {
+    return Number(ringPreviewRoster_(key)?.gen) || 0;
+}
+function ringPreviewVinAllowed_(key, vin, baseGen, vehicleAcl = true) {
+    if (!vehicleAcl) return true;
+    const revoked = vin && ringPreviewRoster_(key)?.removed?.[vin];
+    return !revoked || (!revoked.missing && (Number(baseGen) || 0) >= (Number(revoked.gen) || 0));
+}
+function ringPreviewFilterRows_(entry, rows) {
+    if (entry?.vehicleAcl === false) return rows;
+    const removed = ringPreviewRoster_(entry.key)?.removed;
+    const baseGen = Number(entry.baseGen) || 0;
+    return !removed ? rows : rows.filter(row=>{
+        const revoked = removed[_normalize(row.vin)];
+        return !revoked || (!revoked.missing && baseGen >= (Number(revoked.gen) || 0));
+    });
+}
+function ringPreviewWriteRoster_(key, roster, expectedRaw) {
+    const payload = JSON.stringify(roster);
+    try {
+        if (expectedRaw !== undefined && localStorage.getItem(key.roster) !== expectedRaw) return false;
+        localStorage.setItem(key.roster, payload);
+    } catch (_) { /* memory still updated by caller */ }
+    ringPreviewRosters_.set(key.roster, roster);
+    return true;
+}
+async function ringPreviewApplyVehicleList_(ticket, key, rows, removed, known, current) {
+    if (!key) return current();
+    if (ticket.baseGen == null) ticket.baseGen = ringPreviewRosterGen_(key);
+    function applyOnce() {
+        if (!current()) return false;
+        let expectedRaw;
+        try { expectedRaw = localStorage.getItem(key.roster); } catch (_) { expectedRaw = null; }
+        const previous = ringPreviewRoster_(key);
+        const previousGen = Number(previous?.gen) || 0;
+        // A newer ACL generation already landed; this response is stale.
+        if (previousGen > (Number(ticket.baseGen) || 0)) return false;
+        const vins = [...new Set(rows.map(row=>_normalize(row.vin)).filter(Boolean))];
+        const included = new Set(vins);
+        const missing = new Set([...(previous?.vins || known), ...removed].filter(vin=>!included.has(vin)));
+        const tombstones = Object.assign(Object.create(null), previous?.removed);
+        // Bump only on first write or ACL change so overlapping reads are not
+        // treated as stale when the authorized set is unchanged.
+        const bumpGen = previousGen + 1;
+        let changed = false;
+        const newlyMissing = new Set();
+        for (const vin of missing) if (!tombstones[vin]?.missing) {
+            tombstones[vin] = {gen:bumpGen, missing:true};
+            newlyMissing.add(vin);
+            changed = true;
+        }
+        for (const vin of vins) if (tombstones[vin]?.missing && (Number(ticket.baseGen) || 0) >= (Number(tombstones[vin].gen) || 0)) {
+            tombstones[vin] = {gen:tombstones[vin].gen, missing:false};
+            changed = true;
+        }
+        const nextGen = (changed || !previous) ? bumpGen : previousGen;
+        const roster = {gen:nextGen, vins, removed:tombstones};
+        if (!ringPreviewWriteRoster_(key, roster, expectedRaw)) return null; // conflict → retry
+        if (newlyMissing.size) {
+            // Only vehicle-management display caches for this principal+VIN.
+            for (const storageKey of Object.keys(sessionStorage)) {
+                if (!storageKey.startsWith(RING_PREVIEW_PREFIX_) || storageKey.endsWith(':!')) continue;
+                try {
+                    const entry = JSON.parse(sessionStorage.getItem(storageKey) || 'null');
+                    if (entry?.principal !== key.roster) continue;
+                    if (entry?.vehicleAcl === false) continue;
+                    if (!Array.isArray(entry?.rows) || !entry.rows.some(row => newlyMissing.has(_normalize(row.vin)))) continue;
+                    const kept = entry.rows.filter(row => !newlyMissing.has(_normalize(row.vin)));
+                    if (!kept.length) sessionStorage.removeItem(storageKey);
+                    else {
+                        // Drop proof so a partial rewrite cannot be treated as still authorized.
+                        sessionStorage.removeItem(storageKey);
+                    }
+                } catch (_) { /* leave foreign/unscoped entries alone */ }
+            }
+        }
+        if (changed) window.dispatchEvent(new CustomEvent(RING_PREVIEW_REVOCATION_, {detail:key.roster}));
+        return true;
+    }
+    async function run() {
+        for (let i = 0; i < 8; i++) {
+            const result = applyOnce();
+            if (result === null) continue;
+            return !!result;
+        }
+        return false;
+    }
+    if (navigator.locks?.request) return navigator.locks.request(key.roster, run);
+    return run();
+}
+function ringPreviewLeaseCurrent_(ticket, key) {
+    try {
+        if (key && ticket.baseGen == null) ticket.baseGen = ringPreviewRosterGen_(key);
+        return !key || (ticket.current() && ticket.started>ringPreviewFence_(key.fence) &&
+            ringPreviewVinAllowed_(key,ticket.vin,ticket.baseGen,ticket.vehicleAcl !== false));
+    }
+    catch (_) { return true; } // Ordinary server reads still work without storage.
+}
+async function ringPreviewReplyCurrent_(ticket) {
+    return ringPreviewLeaseCurrent_(ticket,await ticket.key);
+}
+async function ringPreviewRevoke_(ticket, force = false) {
+    try {
+        const k = await ticket.key;
+        if (!k || (!force && !ticket.current())) return;
+        const at = Math.max(Date.now(),ringPreviewFence_(k.fence));
+        localStorage.setItem(k.fence,String(at));
+        // Remove the affected scope's display copies, not any other storage.
+        const prefix = k.fence.slice(0,-1);
+        for (const key of Object.keys(sessionStorage)) {
+            if (key.startsWith(prefix)) sessionStorage.removeItem(key);
+        }
+        window.dispatchEvent(new CustomEvent(RING_PREVIEW_REVOCATION_,{detail:k.fence}));
+    } catch (_) { /* storage unavailable */ }
+}
+async function ringPreviewRead_(ticket) {
+    try {
+        const k = await ticket.key;
+        if (!k || !ticket.current()) return null;
+        const entry = JSON.parse(sessionStorage.getItem(k.entry) || 'null');
+        // Display cache has no wall-clock TTL. Validity is session + fence + ACL.
+        if (entry?.version !== 3 || !Array.isArray(entry.rows) || !Number.isSafeInteger(entry.at) ||
+            !Number.isSafeInteger(entry.started) || !Number.isSafeInteger(entry.baseGen) ||
+            entry.started <= ringPreviewFence_(k.fence)) return null;
+        if (await ringPreviewHash_(JSON.stringify([3,k.entry,entry.started,entry.at,entry.baseGen,entry.rows])) !== entry.proof) return null;
+        const lease = {
+            at:entry.at,
+            key:k, started:entry.started, baseGen:entry.baseGen,
+            ticket, vehicleAcl: ticket.vehicleAcl !== false,
+            kind: entry.kind || ticket.kind
+        };
+        if (!ringPreviewValid_(lease,ticket.vin)) return null;
+        return {...lease,rows:ringPreviewFilterRows_(lease,entry.rows)};
+    } catch (_) { return null; }
+}
+// Use only a timestamp on this data's authorization response, not session
+// verification, HTTP Date, local receipt time, or a cached row's update date.
+function ringPreviewAuthorizedAt_(reply, fallback) {
+    const raw = reply?.authorizedAt ?? reply?.serverNow;
+    if (raw == null || raw === '') return fallback;
+    const at = typeof raw === 'number' ? raw :
+        typeof raw === 'string' && /(?:Z|[+-]\d\d:\d\d)$/i.test(raw) ? Date.parse(raw) : NaN;
+    if (!Number.isSafeInteger(at) || at <= 0) return null;
+    const now = Date.now();
+    // Mild skew only — display no longer expires by wall clock age.
+    if (at > now + 60000) return null;
+    if (fallback != null && at < fallback - 60000) return null;
+    return at;
+}
+async function ringPreviewAuthorization_(ticket, at) {
+    if (!Number.isSafeInteger(at) || at <= 0) return null;
+    const key=await ticket.key;
+    if (!key) return null;
+    if (ticket.baseGen == null) ticket.baseGen = ringPreviewRosterGen_(key);
+    return {
+        at,
+        key, started:ticket.started, baseGen:ticket.baseGen, ticket,
+        vehicleAcl:ticket.vehicleAcl !== false, kind:ticket.kind
+    };
+}
+function ringPreviewValid_(lease, vin) {
+    if (!lease) return true; // Demo / the ordinary online-only path.
+    try {
+        return lease.ticket.current() &&
+            lease.started>ringPreviewFence_(lease.key.fence) &&
+            ringPreviewVinAllowed_(lease.key,vin,lease.baseGen,lease.vehicleAcl !== false);
+    } catch (_) { return false; }
+}
+async function ringPreviewSave_(lease, rows) {
+    if (!lease || !Array.isArray(rows)) return;
+    const {at,started,baseGen,key:k,ticket}=lease;
+    try {
+        if (!ringPreviewValid_(lease,ticket.vin)) return;
+        const filtered = ringPreviewFilterRows_(lease,rows);
+        const payload = JSON.stringify([3,k.entry,started,at,baseGen,filtered]);
+        if (payload.length > 300000) return;
+        const proof = await ringPreviewHash_(payload);
+        if (!ringPreviewValid_(lease,ticket.vin) || ringPreviewFilterRows_(lease,filtered).length !== filtered.length) return;
+        const parse = raw => { try { return JSON.parse(raw); } catch (_) { return null; } };
+        const old = parse(sessionStorage.getItem(k.entry));
+        if (old?.started >= started) return;
+        // Size-based eviction only — do not drop display rows by wall-clock age.
+        const entries=Object.keys(sessionStorage).filter(key=>key.startsWith(RING_PREVIEW_PREFIX_) && !key.endsWith(':!'));
+        const retained = [];
+        for (const key of entries) {
+            if (key===k.entry) continue;
+            const raw=sessionStorage.getItem(key);
+            const time=parse(raw)?.at;
+            if (!Number.isSafeInteger(time)) sessionStorage.removeItem(key);
+            else retained.push({key,time,size:raw.length});
+        }
+        let used=payload.length;
+        retained.sort((a,b)=>b.time-a.time).forEach(item=>{
+            if ((used+=item.size)>950000) sessionStorage.removeItem(item.key);
+        });
+        sessionStorage.setItem(k.entry,JSON.stringify({
+            version:3,at,started,baseGen,principal:k.roster,
+            kind:lease.kind || ticket.kind || '',
+            vehicleAcl:lease.vehicleAcl !== false,
+            rows:filtered,proof
+        }));
+    } catch (_) { /* optional storage; never replace the live response */ }
+}
+function ringWatchPreview_(entry, rows, vin, change) {
+    let active = true;
+    let timer;
+    function stop() {
+        active = false;
+        clearTimeout(timer);
+        window.removeEventListener('storage',recheck);
+        window.removeEventListener(RING_PREVIEW_REVOCATION_,recheck);
+        window.removeEventListener('ring-auth-context-changed',recheck);
+        window.removeEventListener('pageshow',recheck);
+        window.removeEventListener('focus',recheck);
+        document.removeEventListener('visibilitychange',recheck);
+        document.removeEventListener('resume',recheck);
+    }
+    function recheck() {
+        if (!active) return;
+        if (!ringPreviewValid_(entry,vin)) { stop(); change(null); return; }
+        if (!vin) {
+            const next=ringPreviewFilterRows_(entry,rows);
+            if (next.length !== rows.length) { rows=next; change(rows); }
+        }
+        // No wall-clock display expiry timer. Recheck on auth/ACL/storage only.
+    }
+    window.addEventListener('storage',recheck);
+    window.addEventListener(RING_PREVIEW_REVOCATION_,recheck);
+    window.addEventListener('ring-auth-context-changed',recheck);
+    window.addEventListener('pageshow',recheck);
+    window.addEventListener('focus',recheck);
+    document.addEventListener('visibilitychange',recheck);
+    document.addEventListener('resume',recheck);
+    recheck();
+    return stop;
+}
+function ringDisplayPreview_(kind, target, paint, clear, targetVin) {
+    let active = true;
+    let revision = 0;
+    let stop = null;
+    const ticket=ringPreviewTicket_(kind,target);
+    const vin=_normalize(targetVin || ticket.vin);
+    function watch(entry,rows) {
+        stop?.();
+        if (entry) stop=ringWatchPreview_(entry,rows,vin,remaining=>{
+            if (active) clear(remaining);
+        });
+    }
+    return {
+        async load() {
+            const read=++revision;
+            const entry = await ringPreviewRead_(ticket);
+            if (!active || read!==revision || !entry || !ringPreviewValid_(entry,vin)) return false;
+            const rows=ringPreviewFilterRows_(entry,entry.rows);
+            if (paint(rows) === false) return false;
+            watch(entry,rows);
+            return true;
+        },
+        authorize(entry,rows=[]) {
+            if (!ringPreviewValid_(entry,vin)) return false;
+            ++revision;
+            active=true;
+            watch(entry,rows);
+            return true;
+        },
+        cancel() { active=false; stop?.(); }
+    };
+}
+function ringVehiclePreviewRows_(rows, profile) {
+    return rows.filter(row=>ringServerVehicleRowMatchesProfile_(row,profile) &&
+        (profile.shopId || !['other','claim_required'].includes(row.ownerMark))).map(row=>{
+        // Only vehicle attributes needed for display. The API does not identify
+        // which accessible history supplied legal inspection completion.
+        const {vin,userId,shopId,ownerMark,vehicleName,nickname,model,vehicleModel,engine,
+            category,classification,typeDesignation,firstRegistration,vClass,usage,ownerType,
+            vehicleCategory,plateSuffix,createdAt} = row;
+        const nextShaken = row.shakenProjectionPending || row.shakenProjectionReview ? '' : row.nextShaken;
+        return {vin,userId,shopId,ownerMark,vehicleName,nickname,model,vehicleModel,engine,
+            category,classification,typeDesignation,firstRegistration,vClass,usage,ownerType,
+            vehicleCategory,plateSuffix,createdAt,nextShaken};
+    });
+}
+function ringOwnShopPreviewLogs_(rows, profile) {
+    if (!profile?.shopId) return [];
+    return rows.filter(row=>row.shopId===profile.shopId).map(row=>{
+        const {log_id,vin,date,mileage,title,shopId,shopName,shopType,factoryType,parts,memo,
+            createdAt,updatedAt,visibility,documentType,works,partsItems,legalInspectionDue,nextShaken} = row;
+        return {log_id,vin,date,mileage,title,shopId,shopName,shopType,factoryType,parts,memo,
+            createdAt,updatedAt,visibility,documentType,works,partsItems,legalInspectionDue,nextShaken};
+    });
+}
+function ringOwnMaintenancePreviewLogs_(rows,profile) {
+    if (profile?.shopId) return ringOwnShopPreviewLogs_(rows,profile);
+    if (!profile?.userId) return [];
+    // History_Events N / staffId is the recorded author for personal input.
+    // Do not infer authorship from visibility, owner period, or a blank shop.
+    return rows.filter(row=>row.shopId==='' && row.staffId===String(profile.userId) && row.shopType==='user')
+        .map(({log_id,vin,date,mileage,title,parts,memo,shopId,shopType,staffId,createdAt,updatedAt,works,partsItems})=>
+            ({log_id,vin,date,mileage,title,parts,memo,shopId,shopType,staffId,createdAt,updatedAt,works,partsItems}));
+}
+function ringMaintenancePreviewKind_(log) {
+    return (getCurrentProfile()?.shopId ? 'shop-' : 'own-') + (log ? 'log' : 'history');
+}
+
 function ringNotifyRequestContextChanged_() {
     var before = ringRequestEpoch_;
     ringCaptureRequestContext_();
@@ -693,10 +1077,10 @@ function ringNotifyRequestContextChanged_() {
 }
 
 function ringFleetReadFailure_(err, cached) {
-    var code = String(err && err.message || err && err.error || err || 'NETWORK');
-    var privateError = /AUTH_|SESSION_|STALE_SESSION/.test(code);
+    var code = String(err?.gasResponse?.error || err?.error || err?.message || err || 'NETWORK');
+    var privateError = /AUTH_|SESSION_|USER_DIRECTORY_|(?:ACCESS|PERMISSION)_DENIED|FORBIDDEN/.test(code);
     return { ok: false, fromCache: !privateError, bookings: privateError ? [] : (cached || []),
-        error: privateError ? code : 'NETWORK' };
+        error: privateError ? code : 'NETWORK', denied: privateError };
 }
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -711,6 +1095,9 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 function ringWriteAuthSlot(mode, slot) {
     mode = ringNormalizeMode(mode);
     if (!slot || !slot.profile) return;
+    const previous=mode===ringGetActiveMode() ? ringReadAuthSlot(mode) : null;
+    if (previous?.token && previous.token===slot.token && ringPreviewRole_(previous.profile)!==ringPreviewRole_(slot.profile))
+        void ringPreviewRevoke_(ringPreviewTicket_('session'),true);
     localStorage.setItem(ringModeTokenKey(mode), slot.token || '');
     localStorage.setItem(ringModeMetaKey(mode), JSON.stringify({
         profile: slot.profile,
@@ -823,6 +1210,7 @@ function ringApplyActiveSession(slot, mode) {
     if (slot.token) localStorage.setItem('ring_auth_token', slot.token);
     if (typeof window !== 'undefined') window.__ringSessionVerified = true;
     ringNotifyRequestContextChanged_();
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(RING_PREVIEW_REVOCATION_));
 }
 
 function ringSaveAuthSlot(profile, authToken, opts) {
@@ -902,6 +1290,8 @@ function ringMigrateLegacyAuth() {
 }
 
 function ringClearAuthSlot(mode) {
+    if (ringNormalizeMode(mode) === ringGetActiveMode())
+        void ringPreviewRevoke_(ringPreviewTicket_('session'),true);
     mode = ringNormalizeMode(mode);
     var slot = ringReadAuthSlot(mode);
     if (slot?.token && slot.profile && window.ringVehicleSync) {
@@ -968,6 +1358,7 @@ function ringGetLoginUrlForMode(mode) {
     return 'login.html?tab=user';
 }
 
+const ringVerifySessionInFlight_ = new Map();
 async function ringVerifySession(token, mode) {
     if (window.__ringPublicDemoRequested) {
         const profile = getCurrentProfile();
@@ -976,7 +1367,6 @@ async function ringVerifySession(token, mode) {
             : {success:false,error:'AUTH_REQUIRED'};
     }
 
-    var featureRequest = ringBeginGasFeaturesRead_(token);
     if (!token) return { success: false, error: 'AUTH_REQUIRED' };
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         var activeMode = mode || ringGetActiveMode();
@@ -992,6 +1382,17 @@ async function ringVerifySession(token, mode) {
         }
         return { success: false, error: 'AUTH_REQUIRED', offline: true };
     }
+    const context = ringCaptureRequestContext_();
+    const key = JSON.stringify([context.scope, context.epoch, ringNormalizeMode(mode || context.mode), token]);
+    if (ringVerifySessionInFlight_.has(key)) return ringVerifySessionInFlight_.get(key);
+    const request = ringVerifySessionOnline_(token);
+    ringVerifySessionInFlight_.set(key, request);
+    try { return await request; }
+    finally { if (ringVerifySessionInFlight_.get(key) === request) ringVerifySessionInFlight_.delete(key); }
+}
+
+async function ringVerifySessionOnline_(token) {
+    var featureRequest = ringBeginGasFeaturesRead_(token);
     try {
         var json = await fetchJsonWithTimeout(GAS_URL, {
             method: 'POST',
@@ -2175,6 +2576,15 @@ function isVinRegisteredForInspection(vin, profile) {
  * C-04: GAS から日常点検履歴を取得（認証失敗時は空配列）
  */
 const ringDailyReads_ = new Map();
+function ringDailyPreviewMatches_(row, vin, profile) {
+    if (!row || _normalize(row.vin) !== _normalize(vin)) return false;
+    if (profile?.shopId) {
+        return String(row.shopId || '') === String(profile.shopId) &&
+            (!row.type || row.type === 'inspection');
+    }
+    return !!profile?.userId && !row.shopId && String(row.userId || '') === String(profile.userId) &&
+        (!row.type || row.type === 'inspection_user');
+}
 
 async function ringDailyReadForView_(vin, {force = false} = {}) {
     const ctx = ringCaptureRequestContext_();
@@ -2189,9 +2599,11 @@ async function ringDailyReadForView_(vin, {force = false} = {}) {
 }
 
 async function ringReadAuthorizedDailyRows_(vin, ctx, owner, p) {
+    const preview = ringPreviewTicket_('daily',_normalize(vin));
     let response;
     try { response = await sendToGAS_Safe('get_daily_history', {vin}); }
     catch (err) {
+        if (ringPreviewDenied_(err)) void ringPreviewRevoke_(preview,true);
         if (err.gasResponse || err.ringAuthHandled || /AUTH_|DENIED|STALE_SESSION/.test(String(err.message)))
             return {state:/AUTH_|DENIED|STALE_SESSION/.test(String(err.message)) ? 'denied' : 'failed', rows:[]};
         response = null;
@@ -2199,11 +2611,20 @@ async function ringReadAuthorizedDailyRows_(vin, ctx, owner, p) {
     if (!ringRequestContextIsCurrent_(ctx) || owner !== ringLocalInspectionOwnerKey_()) return {state:'denied', rows:[]};
     if (!response) return {state:'failed', rows:p.shopId ? [] : ringLocalInspectionsForVin_(vin)};
     if (response.dailyAclVersion !== 1 || !Array.isArray(response.history)) return {state:'failed', rows:[]};
-    if (response.dailyAuthorized !== true) return {state:'denied', rows:[]};
+    if (response.dailyAuthorized !== true) {
+        void ringPreviewRevoke_(preview);
+        return {state:'denied', rows:[]};
+    }
+    if (!await ringPreviewReplyCurrent_(preview)) return {state:'denied', rows:[]};
     const server = response.history.filter(row => row && _normalize(row.vin) === _normalize(vin) &&
         (p.shopId ? row.shopId && String(row.shopId) === String(p.shopId) :
          !row.shopId && row.userId && String(row.userId) === String(p.userId)));
-    return {state:'loaded', serverRows:server, rows:mergeInspectionHistoryLocalAndServer(ringLocalInspectionsForVin_(vin, true), server)};
+    const lease=await ringPreviewAuthorization_(preview,ringPreviewAuthorizedAt_(response,preview.started));
+    if (!lease || !ringPreviewValid_(lease,preview.vin)) return {state:'denied',rows:[]};
+    void ringPreviewSave_(lease,server.filter(row=>ringDailyPreviewMatches_(row,vin,p)).map(({log_id,vin,date,title,memo,type,createdAt,mileage,userId,shopId,
+        userChecks,checks,inputShopName,inputStaffName})=>
+        ({log_id,vin,date,title,memo,type,createdAt,mileage,userId,shopId,userChecks,checks,inputShopName,inputStaffName})));
+    return {state:'loaded', lease, serverRows:server, rows:mergeInspectionHistoryLocalAndServer(ringLocalInspectionsForVin_(vin, true), server)};
 }
 
 async function ringDailyRowsForView_(vin) {
@@ -2525,7 +2946,6 @@ async function ringRunPageSync_(opts) {
     if (!cacheKey || typeof opts.syncFn !== "function") return { ok: false, rendered: false };
     var context = ringCaptureRequestContext_();
     var syncKey = JSON.stringify([cacheKey, context.epoch]);
-    var scrollPosition = opts.preserveScroll ? window.scrollY : null;
     var pending = ringPageSyncInFlight_.get(syncKey);
     if (pending) return pending;
 
@@ -2547,7 +2967,7 @@ async function ringRunPageSync_(opts) {
             ringShowSyncStatus_(opts.statusElId, "", false);
             var newSig = typeof opts.getSignatureFn === "function" ? opts.getSignatureFn() : "";
             if (typeof opts.renderFn === "function" && newSig !== prevSig) {
-                opts.renderFn(false, scrollPosition);
+                opts.renderFn(false, opts.preserveScroll ? window.scrollY : null);
                 rendered = true;
             }
             return { ok: true, rendered: rendered };
@@ -2989,6 +3409,7 @@ async function fetchMaintenanceHistoryFromGas(vin, logId) {
     try {
         const query = {vin:String(vin).trim()};
         if (logId) query.log_id = logId;
+        const started = Date.now();
         const json = await sendToGAS_Safe("get_maintenance_history", query);
         var classified = ringClassifyMaintenanceHistoryGasJson_(json, 'get_maintenance_history');
         if (!classified.ok) {
@@ -3003,6 +3424,7 @@ async function fetchMaintenanceHistoryFromGas(vin, logId) {
         return {
             logs: classified.logs,
             ok: true,
+            authorizedAt: ringPreviewAuthorizedAt_(json, started),
             empty: !!classified.empty
         };
     } catch (e) {
@@ -3135,6 +3557,8 @@ var ringDetailLoadGeneration_ = 0;
 
 function ringHistoryPageEmergencyClear_(preserveBfDraft) {
     document.getElementById('ringAuthorizedPaper')?.remove();
+    ringDetailPreview_?.cancel();
+    ringDetailPreviewShown_=false;
     ringDetailLoadGeneration_++;
     ringHistoryView_.clear();
     ringHistoryReads_.clear();
@@ -3268,23 +3692,59 @@ function ringDetailMessageSaveFailed_() {
     return '公開設定の保存を確認できません。表示を更新しています。';
 }
 
+let ringDetailPreview_;
+let ringDetailPreviewShown_ = false;
 async function ringReloadAuthorizedDetail_(vin, logId, options) {
     var generation = ++ringDetailLoadGeneration_;
     var context = ringCaptureRequestContext_();
-    window.ringDetailBlockPage_('履歴の閲覧権限を確認しています…');
+    if (!ringDetailPreviewShown_) window.ringDetailBlockPage_('履歴の閲覧権限を確認しています…');
     if (!context.token || !getCurrentProfile() || !vin || !logId) {
         window.ringDetailBlockPage_('ログイン状態と対象の履歴を確認してください。');
         return;
     }
+    let concluded=false;
+    const active=()=>generation===ringDetailLoadGeneration_ && !document.hidden &&
+        ringRequestContextIsCurrent_(context);
+    async function loadPreview() {
+        const key=_normalize(vin);
+        for (const [kind,target] of [[ringMaintenancePreviewKind_(true),JSON.stringify([key,logId])],[ringMaintenancePreviewKind_(false),key]]) {
+            if (!active() || concluded) return false;
+            ringDetailPreview_?.cancel();
+            ringDetailPreview_=ringDisplayPreview_(kind,target,rows=>{
+                if (!active() || concluded) return false;
+                const row=ringOwnMaintenancePreviewLogs_(rows,getCurrentProfile()).find(r=>r.log_id===String(logId) && _normalize(r.vin)===key);
+                if (!row) return false;
+                ringDetailPreviewShown_=true;
+                options.paintPreview(row);
+            },()=>{
+                ringDetailPreviewShown_=false;
+                window.ringDetailBlockPage_('履歴の閲覧権限を確認しています…');
+            });
+            if (await ringDetailPreview_.load()) return true;
+        }
+        return false;
+    }
+    const pending=options?.paintPreview && !ringDetailPreviewShown_ ? loadPreview() : null;
     var result;
-    try { result = await syncMaintenanceHistoryForVin(vin, Object.assign({}, options, {logId})); }
+    try { result = await syncMaintenanceHistoryForVin(vin, {force:options?.force,logId}); }
     catch (_) { result = { ok: false, error: 'NETWORK' }; }
     if (generation !== ringDetailLoadGeneration_ || !ringRequestContextIsCurrent_(context)) return;
+    if (!result.ok && !ringPreviewDenied_(result.gasError || result.error) &&
+        (ringDetailPreviewShown_ || await pending) && ringDetailPreviewShown_ && active()) return;
+    if (generation !== ringDetailLoadGeneration_ || !ringRequestContextIsCurrent_(context)) return;
+    concluded=true;
     var log = result.ok && ringDetailFindAuthorizedLog_(vin, logId);
-    if (!log) {
+    ringDetailPreview_ ||= ringDisplayPreview_(ringMaintenancePreviewKind_(true),JSON.stringify([_normalize(vin),logId]),()=>false,()=>{
+        ringDetailPreviewShown_=false;
+        window.ringDetailBlockPage_('履歴の閲覧権限を確認しています…');
+    });
+    if (!log || !ringDetailPreview_.authorize(result.lease,[log])) {
+        ringDetailPreview_?.cancel();
+        ringDetailPreviewShown_=false;
         window.ringDetailBlockPage_(result.ok ? ringDetailUserMessageRevoked_() : ringDetailUserMessageSyncFailed_(result));
         return;
     }
+    ringDetailPreviewShown_=true;
     window.ringDetailRerenderAuthorized_(log);
 }
 
@@ -3331,6 +3791,7 @@ function ringDetailSetPrintAndEditDisabled_(disabled) {
 function ringDetailClearView_(options) {
     options = options || {};
     ringDetailActiveTarget_ = null;
+    document.getElementById('ringAuthorizedPaper')?.remove();
     ringDetailSecurityEpoch_++;
     ringDetailInvalidatePhotos_(options.root || document);
     ringDetailSetPrintAndEditDisabled_(true);
@@ -3390,6 +3851,7 @@ async function syncMaintenanceHistoryForVin(vin, options) {
     }
     var inflightKey = JSON.stringify([key, id]);
     var context = ringCaptureRequestContext_();
+    const preview=ringPreviewTicket_(ringMaintenancePreviewKind_(id),id?JSON.stringify([key,id]):key);
     var inflight = ringHistorySyncInflight_.get(inflightKey);
     if (!options?.force && inflight && ringRequestContextIsCurrent_(inflight.context) &&
         ringHistoryReads_.get(key) === inflight.request) return inflight.promise;
@@ -3400,21 +3862,46 @@ async function syncMaintenanceHistoryForVin(vin, options) {
         var fetched = await fetchMaintenanceHistoryFromGas(vin, id);
         if (!ringRequestContextIsCurrent_(context) || ringHistoryReads_.get(key) !== request)
             return { ok: false, error: 'STALE_SESSION', logs: [], empty: false };
+        if (!fetched.ok) {
+            // Keep the original transport/auth error so callers can retain a
+            // still-valid preview on network failure, and revoke only on denial.
+            if (ringPreviewDenied_(fetched.gasError || fetched.error)) void ringPreviewRevoke_(preview, true);
+            return {
+                ok: false,
+                logs: [],
+                signature: '0::0',
+                error: fetched.error,
+                gasError: fetched.gasError,
+                empty: false
+            };
+        }
+        if (!await ringPreviewReplyCurrent_(preview))
+            return {ok:false,error:'STALE_SESSION',logs:[],empty:false};
+        const lease = await ringPreviewAuthorization_(preview, fetched.authorizedAt);
+        if (!ringRequestContextIsCurrent_(context) || ringHistoryReads_.get(key) !== request)
+            return { ok: false, error: 'STALE_SESSION', logs: [], empty: false };
+        if (!lease || !ringPreviewValid_(lease, key))
+            return {ok:false,error:'PREVIEW_EXPIRED',logs:[],empty:false};
         if (!ringRequestContextIsCurrent_(ringHistoryContext_)) ringHistoryView_.clear();
         ringHistoryContext_ = context;
         ringHistoryView_.forEach(function (row, rowId) {
             if (_normalize(row.vin) === key && (!id || String(rowId) === id)) ringHistoryView_.delete(rowId);
         });
-        var logs = fetched.ok ? mapGasMaintenanceLogsToLocal_(fetched.logs).filter(function (row) {
+        var logs = mapGasMaintenanceLogsToLocal_(fetched.logs).filter(function (row) {
             return _normalize(row.vin) === key && (!id || String(row.log_id) === id);
-        }) : [];
+        });
         logs.forEach(function (row) { ringHistoryView_.set(row.log_id, row); });
+        if (id && !logs.length) void ringPreviewRevoke_(preview);
+        else {
+            const own=ringOwnMaintenancePreviewLogs_(logs,getCurrentProfile());
+            void ringPreviewSave_(lease,own);
+        }
         return {
-            ok: !!fetched.ok,
+            ok: true,
+            lease,
             logs: logs,
             signature: ringMaintenanceLogsSignature_(logs),
-            error: fetched.error,
-            empty: !!(fetched.ok && !logs.length)
+            empty: !logs.length
         };
     })();
 
@@ -4228,12 +4715,12 @@ function ringRetryQueueOwnerSnapshotFromItem_(item) {
 }
 
 /** 一覧用: ニックネーム等のクラウド未同期 */
-function ringVehicleCloudUnsyncPending_(car, profile) {
+function ringVehicleCloudUnsyncPending_(car, profile, pendingQueue) {
     if (!car) return false;
     if (car.nicknamePendingCloud === true) return true;
     var vinNorm = _normalize(car.vin);
     if (!vinNorm) return false;
-    var q = ringRetryQueueRead_();
+    var q = pendingQueue || ringRetryQueueRead_();
     profile = profile || (typeof getCurrentProfile === 'function' ? getCurrentProfile() : null);
     for (var qi = 0; qi < q.length; qi++) {
         var item = q[qi];
@@ -5885,7 +6372,7 @@ async function ringFleetEnsureBookingsSyncedForRange_(profile, startYmd, endYmd)
         guard++;
         var res = await syncFleetBookingsFromServer(y, m);
         if (!ringRequestContextIsCurrent_(requestContext)) return ringFleetReadFailure_('STALE_SESSION', []);
-        if (res && /AUTH_|SESSION_|STALE_SESSION/.test(String(res.error || ''))) return res;
+        if (res?.denied) return res;
         if (!res || !res.ok) ok = false;
         if (y === endY && m === endM) break;
         m++;
@@ -6652,6 +7139,7 @@ async function syncFleetBookingsForVinHistory_(vin, calendarRefresh) {
     var vinNorm = typeof _normalize === 'function' ? _normalize(vin) : String(vin || '').trim().toUpperCase();
     if (!vinNorm) return { ok: false, bookings: [], error: 'VIN_REQUIRED' };
     var requestContext = ringCaptureRequestContext_();
+    const preview=ringPreviewTicket_('rental-history',vinNorm);
     var readKey = requestContext.scope + ':history:' + vinNorm + (calendarRefresh === true ? ':calendar' : ':operation');
     var readSerial = (ringFleetReadSerials_[readKey] || 0) + 1;
     ringFleetReadSerials_[readKey] = readSerial;
@@ -6661,13 +7149,22 @@ async function syncFleetBookingsForVinHistory_(vin, calendarRefresh) {
             return ringFleetReadFailure_('STALE_SESSION', []);
         }
         if (!json || json.success !== true) {
+            if (ringPreviewDenied_(json)) void ringPreviewRevoke_(preview);
             return { ok: false, bookings: [], error: (json && json.error) || 'GET_FLEET_BOOKINGS_FAILED' };
         }
+        if (!await ringPreviewReplyCurrent_(preview) || ringFleetReadSerials_[readKey] !== readSerial)
+            return ringFleetReadFailure_('STALE_SESSION',[]);
+        const lease=await ringPreviewAuthorization_(preview,ringPreviewAuthorizedAt_(json,preview.started));
+        if (!lease || !ringPreviewValid_(lease,vinNorm) || ringFleetReadSerials_[readKey] !== readSerial)
+            return ringFleetReadFailure_('STALE_SESSION',[]);
         var merged = ringFleetBookingsShopScoped_(profile, json.bookings || []);
-        return { ok: true, bookings: merged.filter(function (b) {
-            return b && String(b.vin || '').trim().toUpperCase() === vinNorm;
-        }) };
+        const scoped=merged.filter(function (b) {
+            return b && ringNormalizeFleetVin_(b.vin) === vinNorm;
+        });
+        void ringPreviewSave_(lease,scoped);
+        return { ok: true, bookings: scoped, lease };
     } catch (e) {
+        if (ringPreviewDenied_(e)) void ringPreviewRevoke_(preview,true);
         return ringFleetReadFailure_(ringRequestContextIsCurrent_(requestContext) ? e : 'STALE_SESSION', []);
     }
 }
@@ -6677,6 +7174,7 @@ async function syncFleetBookingsFromServer(year, month, calendarRefresh, adjacen
     if (!profile || !profile.shopId) return { ok: false, fromCache: false, bookings: [], error: 'NO_SHOP' };
     var cachedOnly = loadFleetBookingsLocal_(profile);
     var requestContext = ringCaptureRequestContext_();
+    const preview=ringPreviewTicket_('calendar',year+'-'+month);
     // A passive calendar refresh must not cancel an action's fresh read for the same month.
     var readKey = requestContext.scope + ':month:' + year + ':' + month + (calendarRefresh === true ? ':calendar' : ':operation');
     var readSerial = (ringFleetReadSerials_[readKey] || 0) + 1;
@@ -6700,32 +7198,58 @@ async function syncFleetBookingsFromServer(year, month, calendarRefresh, adjacen
             return ringFleetReadFailure_('STALE_SESSION', []);
         }
         if (!json || json.success !== true) {
+            if (ringPreviewDenied_(json)) void ringPreviewRevoke_(preview);
             return ringFleetReadFailure_((json && json.error) || 'GET_FLEET_BOOKINGS_FAILED', cachedOnly);
         }
+        let authorizedAt=ringPreviewAuthorizedAt_(json,preview.started);
         var incoming = (json.bookings || []).slice();
         if (adjacentMonth && json.calendarPair !== 1) {
             // An older GAS already returned the first month. Request only the missing month.
+            const secondStarted=Date.now();
             var second = await sendToGAS_Safe('get_fleet_bookings', {year:adjacentMonth.y,month:adjacentMonth.m}, {silentToast:true});
             if (!isCurrent()) return ringFleetReadFailure_('STALE_SESSION', []);
-            if (!second || second.success !== true) return ringFleetReadFailure_((second && second.error) || 'GET_FLEET_BOOKINGS_FAILED', cachedOnly);
+            if (!second || second.success !== true) {
+                if (ringPreviewDenied_(second)) void ringPreviewRevoke_(preview);
+                return ringFleetReadFailure_((second && second.error) || 'GET_FLEET_BOOKINGS_FAILED', cachedOnly);
+            }
+            const secondAt=ringPreviewAuthorizedAt_(second,secondStarted);
+            if (!Number.isSafeInteger(authorizedAt) || !Number.isSafeInteger(secondAt))
+                return ringFleetReadFailure_('PREVIEW_EXPIRED', cachedOnly);
+            authorizedAt=Math.min(authorizedAt,secondAt);
             incoming = ringMergeFleetBookingsDedupe_(incoming, second.bookings || []);
         }
+        const lease=await ringPreviewAuthorization_(preview,authorizedAt);
+        if (!isCurrent() || !lease || !ringPreviewValid_(lease,'')) return ringFleetReadFailure_('STALE_SESSION',[]);
         // An out booking may have been returned outside this month's range on another device.
         // Resolve only missing out VINs via the existing history read, instead of treating absence as deletion.
         var missingVins = [];
-        loadFleetBookingsLocal_(profile).forEach(function(b) {
+        const previous=loadFleetBookingsLocal_(profile);
+        (lease ? ringPreviewFilterRows_(lease,previous) : previous).forEach(function(b) {
             if (b.status === 'out' && !incoming.some(function(row){return row.bookingId === b.bookingId;}) && missingVins.indexOf(b.vin) < 0) missingVins.push(b.vin);
         });
         for (var vi = 0; vi < missingVins.length; vi++) {
             var history = await syncFleetBookingsForVinHistory_(missingVins[vi], calendarRefresh);
             if (!isCurrent()) return ringFleetReadFailure_('STALE_SESSION', []);
+            if (!history.ok && lease && !ringPreviewVinAllowed_(lease.key,_normalize(missingVins[vi]),lease.baseGen,lease.vehicleAcl !== false)) continue;
             if (!history.ok) return ringFleetReadFailure_(history.error || 'GET_FLEET_BOOKINGS_FAILED', loadFleetBookingsLocal_(profile));
             incoming = incoming.concat(history.bookings);
         }
+        if (!ringPreviewValid_(lease,'') || !isCurrent()) return ringFleetReadFailure_('STALE_SESSION',[]);
+        if (lease) incoming=ringPreviewFilterRows_(lease,incoming);
         var merged = mergeFleetBookingsForShop_(incoming, profile);
         saveFleetBookingsForShop_(profile, merged);
-        return { ok: true, fromCache: false, bookings: merged };
+        const visible=lease ? ringPreviewFilterRows_(lease,merged) : merged;
+        if (adjacentMonth) {
+            const confirmed = new Set(ringFleetBookingsShopScoped_(profile,incoming).map(b=>b.bookingId));
+            // Month absence is not a cancellation or a VIN revocation. Keep
+            // merging locally for revision checks; renew only confirmed rows.
+            const confirmedRows=visible.filter(b=>confirmed.has(b.bookingId));
+            void ringPreviewSave_(lease,confirmedRows);
+            return {ok:true,fromCache:false,bookings:confirmedRows,lease};
+        }
+        return { ok: true, fromCache: false, bookings: visible, lease };
     } catch (e) {
+        if (ringPreviewDenied_(e)) void ringPreviewRevoke_(preview,true);
         return ringFleetReadFailure_(isCurrent() ? e : 'STALE_SESSION', isCurrent() ? cachedOnly : []);
     }
 }
@@ -7198,84 +7722,145 @@ async function syncVehiclesFromServer(options) {
         : localStorage.getItem("ring_auth_token");
     if (!token) return result(false, 'AUTH_REQUIRED');
     var requestContext = ringCaptureRequestContext_();
+    const preview = ringPreviewTicket_('vehicles');
     var readSerial = ++ringVehicleReadSerial_;
     const profile = typeof getCurrentProfile === 'function' ? getCurrentProfile() : null;
+    const previewKey = await preview.key;
+    if (previewKey && preview.baseGen == null) preview.baseGen = ringPreviewRosterGen_(previewKey);
+    function currentFailure() {
+        return previewKey && ringPreviewLeaseCurrent_(preview,previewKey) &&
+            ringPreviewRosterGen_(previewKey) > (Number(preview.baseGen)||0) ? 'STALE_VEHICLE_SNAPSHOT' : 'STALE_SESSION';
+    }
     try {
+        const known=ringStoredVehicles_().filter(row=>ringServerVehicleRowMatchesProfile_(row,profile) &&
+            (profile?.shopId || (ringVehicleRegistrationVisible_(row) && !['other','claim_required'].includes(row.ownerMark))))
+            .map(row=>_normalize(row.vin)).filter(Boolean);
+        let started=preview.started;
         function current() {
-            return ringRequestContextIsCurrent_(requestContext) && readSerial === ringVehicleReadSerial_;
+            return ringRequestContextIsCurrent_(requestContext) && readSerial === ringVehicleReadSerial_ &&
+                ringPreviewLeaseCurrent_(preview,previewKey) &&
+                (!previewKey || !(ringPreviewRosterGen_(previewKey) > (Number(preview.baseGen)||0)));
         }
         function fetchVehicles(query) {
             if (!current()) throw new Error('STALE_SESSION');
+            started=Date.now();
             return sendToGAS_Safe('get_vehicles', query, {silentToast:!!options?.silentToast});
         }
         const json = profile && window.ringVehicleSync
             ? await window.ringVehicleSync.get({
                 scope:requestContext.scope, current, fetch:fetchVehicles, normalize:_normalize,
+                acceptRows:rows=>{
+                    if (!previewKey) return true;
+                    if (preview.baseGen == null) preview.baseGen = ringPreviewRosterGen_(previewKey);
+                    return rows.every(row=>{
+                        const revoked=ringPreviewRoster_(previewKey)?.removed?.[_normalize(row.vin)];
+                        return !revoked?.missing || (Number(preview.baseGen)||0) >= (Number(revoked.gen)||0);
+                    });
+                },
                 allowed:row => ringServerVehicleRowMatchesProfile_(row,profile)
             })
             : await fetchVehicles({});
-        if (!ringRequestContextIsCurrent_(requestContext) || readSerial !== ringVehicleReadSerial_) return result(false, 'STALE_SESSION');
+        if (!current()) return result(false,currentFailure());
         if (!json || json.success === false || !Array.isArray(json.vehicles)) {
+            if (ringPreviewDenied_(json)) void ringPreviewRevoke_(preview);
             return result(false, (json && json.error) || 'GET_VEHICLES_FAILED');
         }
-        const merged = mergeVehiclesLocalAndServer(ringStoredVehicles_(), json.vehicles, {
+        const lease=await ringPreviewAuthorization_(preview,ringPreviewAuthorizedAt_(json,started));
+        if (!current()) return result(false,currentFailure());
+        if (!lease || !ringPreviewValid_(lease,'')) return result(false,'PREVIEW_EXPIRED');
+        const authorized = json.vehicles.filter(row=>ringServerVehicleRowMatchesProfile_(row,profile));
+        const removed = json.vehicleSync?.kind==='delta' && Array.isArray(json.vehicleSync.removed) &&
+            Array.isArray(json.vehicleSyncRemoved_) ? json.vehicleSyncRemoved_ : [];
+        if (!await ringPreviewApplyVehicleList_(preview,previewKey,authorized,removed,known,current))
+            return result(false,currentFailure());
+        // This request just produced the latest ACL generation.
+        if (previewKey) preview.baseGen = ringPreviewRosterGen_(previewKey);
+        if (!current())
+            return result(false,currentFailure());
+        const visible = lease ? ringPreviewFilterRows_(lease,authorized) : authorized;
+        void ringPreviewSave_(lease,ringVehiclePreviewRows_(visible,profile));
+        const merged = mergeVehiclesLocalAndServer(ringStoredVehicles_(), visible, {
             profile: profile,
             userId: profile && profile.userId ? String(profile.userId) : '',
             shopId: profile && profile.shopId ? String(profile.shopId) : '',
             isBiz: ringIsBizProfile_(profile)
         });
-        localStorage.setItem(DB_VEHICLES, JSON.stringify(merged));
+        const serialized = JSON.stringify(merged);
+        if (localStorage.getItem(DB_VEHICLES) !== serialized) localStorage.setItem(DB_VEHICLES, serialized);
         try {
             await ringMigrateLocalNicknamesToCloud_(profile);
         } catch (eMig) { /* ignore */ }
         try {
-            if (ringRequestContextIsCurrent_(requestContext) && typeof ringReconcileVehicleRetryQueueAfterGetVehicles_ === 'function') {
+            if (current() && typeof ringReconcileVehicleRetryQueueAfterGetVehicles_ === 'function') {
                 await ringReconcileVehicleRetryQueueAfterGetVehicles_(profile);
             }
         } catch (eRec) { /* ignore */ }
-        return ringRequestContextIsCurrent_(requestContext) && readSerial === ringVehicleReadSerial_
-            ? (options?.returnStatus ? {ok:true, vehicles:loadVehicles(), authorizedVehicles:json.vehicles, readSerial:readSerial} : loadVehicles()) : result(false, 'STALE_SESSION');
+        return current()
+            ? (options?.returnStatus ? {ok:true, vehicles:loadVehicles(), authorizedVehicles:visible, lease, readSerial:readSerial} : loadVehicles()) : result(false,currentFailure());
     } catch (e) {
-        return result(false, String(e && e.message || e));
+        const error = String(e && e.message || e);
+        if (error !== 'STALE_SESSION' && ringPreviewDenied_(e)) void ringPreviewRevoke_(preview,true);
+        return result(false,error==='STALE_SESSION' ? currentFailure() : error);
     }
 }
 
 var ringVehicleListPending_;
-async function ringReadAuthorizedVehicleForVin_(vin) {
+async function ringReadAuthorizedVehicleForVin_(vin, withLease = false) {
     const ctx = ringCaptureRequestContext_();
     const profile = getCurrentProfile();
     const target = _normalize(vin);
     if (!target || !ctx.token || !profile) return null;
     const demo = ringPublicDemoVehicles_(profile);
-    if (demo) return demo.find(row => _normalize(row.vin) === target) || null;
+    if (demo) {
+        const vehicle=demo.find(row=>_normalize(row.vin)===target) || null;
+        return withLease ? {vehicle,lease:null} : vehicle;
+    }
     const result = await ringSyncVehiclesForList_().catch(() => null);
     if (!result?.ok || result.readSerial !== ringVehicleReadSerial_ || !ringRequestContextIsCurrent_(ctx)) return null;
-    return result.authorizedVehicles.find(row => _normalize(row.vin) === target &&
+    const vehicle=result.authorizedVehicles.find(row => _normalize(row.vin) === target &&
         ringServerVehicleRowMatchesProfile_(row, profile)) || null;
+    return withLease ? {vehicle,lease:result.lease} : vehicle;
 }
 
 function ringHistoryVehicleHeading_(current, clear, paint) {
     let generation = 0;
-    return function begin() {
+    let displayed = '';
+    let stop;
+    function reset() { stop?.(); displayed = ''; clear(); }
+    return function begin(vin) {
         const request = ++generation;
-        clear();
-        return async function show(vin) {
-            if (request !== generation || !current() || document.hidden) return;
-            const vehicle = await ringReadAuthorizedVehicleForVin_(vin);
-            if (vehicle && request === generation && current() && !document.hidden) paint(vehicle);
+        const active = () => request === generation && current() && !document.hidden;
+        if (!vin || !active()) { reset(); return; }
+        // Start both reads independently; the caller still controls the history/daily gate.
+        const lookup = ringReadAuthorizedVehicleForVin_(vin,true).catch(() => null);
+        return async function finish(allowed) {
+            if (!active()) return;
+            if (!allowed) { reset(); return; }
+            const found = await lookup;
+            if (!active()) return;
+            if (!found?.vehicle || !ringPreviewValid_(found.lease,_normalize(vin))) { reset(); return; }
+            const {vehicle,lease}=found;
+            const signature = JSON.stringify([vehicle.vin, ringVehicleDisplayName_(vehicle)]);
+            if (signature !== displayed) { paint(vehicle); displayed = signature; }
+            stop?.();
+            stop=lease && ringWatchPreview_(lease,[],_normalize(vin),reset);
         };
     };
 }
 
 async function ringSyncVehiclesForList_() {
     const ctx = ringCaptureRequestContext_();
-    if (ringVehicleListPending_ && ringVehicleListPending_.serial === ringVehicleReadSerial_ &&
-        ringRequestContextIsCurrent_(ringVehicleListPending_.context)) return ringVehicleListPending_.job;
-    const job = syncVehiclesFromServer({returnStatus:true, silentToast:true});
-    const entry = {context:ctx, serial:ringVehicleReadSerial_, job};
+    // Publish the pending entry before the first await so overlapping callers
+    // reuse one job instead of invalidating each other via readSerial.
+    if (ringVehicleListPending_ && ringRequestContextIsCurrent_(ringVehicleListPending_.context))
+        return ringVehicleListPending_.job;
+    const entry = {context:ctx, job:null};
     ringVehicleListPending_ = entry;
-    try { return await job; }
-    finally { if (ringVehicleListPending_ === entry) ringVehicleListPending_ = null; }
+    entry.job = (async () => {
+        try { return await syncVehiclesFromServer({returnStatus:true, silentToast:true}); }
+        finally { if (ringVehicleListPending_ === entry) ringVehicleListPending_ = null; }
+    })();
+    return entry.job;
 }
 
 /**

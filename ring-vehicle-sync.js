@@ -10,7 +10,8 @@
     const STORE = 'snapshots';
     const META = 'metadata';
     const GENERATION = 'cache-generation';
-    const TTL = 15 * 60 * 1000;
+    // Vehicle delta checkpoint reuse only — independent of display-cache policy.
+    const TTL = () => 15 * 60 * 1000;
     const RETENTION = 24 * 60 * 60 * 1000;
     const MAX_BYTES = 8 * 1024 * 1024;
     const MAX_PARTITIONS = 6;
@@ -175,17 +176,20 @@
         const {value:cached,generation} = checkpoint;
         const oldCursor = cached?.cursor || null;
         const now = Date.now();
-        let base = null;
-        if (cached?.version === 2 && cached.fullAt <= now && now - cached.fullAt < TTL &&
-            NORMALIZE_CURSOR.test(oldCursor || '') && Array.isArray(cached.rows) && cached.count === cached.rows.length) {
-            const proof = await contents(key,oldCursor,cached.fullAt,cached.rows);
-            if (proof.bytes === cached.bytes && proof.digest === cached.digest) base = collect(cached.rows,options);
-        }
-        if (!options.current()) throw new Error('STALE_SESSION');
-        const reply = await fetchWithAuthorizationPurge(db,key,options,{vehicleSync:{version:1,cursor:base ? oldCursor : null}});
+        const hasCheckpoint = cached?.version === 2 && cached.fullAt <= now && now - cached.fullAt < TTL() &&
+            NORMALIZE_CURSOR.test(oldCursor || '') && Array.isArray(cached.rows) && cached.count === cached.rows.length;
+        const pendingReply = fetchWithAuthorizationPurge(db,key,options,{vehicleSync:{version:1,cursor:hasCheckpoint ? oldCursor : null}});
+        // The signed cursor can travel while the local digest is checked. The cached rows
+        // still need both checks before they participate in an authorized delta.
+        const pendingBase = hasCheckpoint ? contents(key,oldCursor,cached.fullAt,cached.rows)
+            .then(proof => proof.bytes === cached.bytes && proof.digest === cached.digest ? collect(cached.rows,options) : null)
+            .catch(() => null) : Promise.resolve(null);
+        const reply = await pendingReply;
         if (!options.current()) throw new Error('STALE_SESSION');
         if (!reply?.success) return reply;
         const wire = reply.vehicleSync;
+        const base = wire?.kind === 'delta' ? await pendingBase : null;
+        if (!options.current()) throw new Error('STALE_SESSION');
         let next;
         if (wire?.version === 1 && wire.kind === 'delta' && base && wire.base === oldCursor &&
             Array.isArray(wire.removed) && NORMALIZE_CURSOR.test(String(wire.cursor))) {
@@ -213,12 +217,14 @@
             return fetchWithAuthorizationPurge(db,key,options,{});
         }
         const rows = Array.from(next.values());
+        const accept = () => options.current() && (!options.acceptRows || options.acceptRows(rows));
+        if (!accept()) return {success:false,error:'STALE_VEHICLE_SNAPSHOT'};
         const fullAt = wire.kind === 'delta' ? cached.fullAt : now;
         const proof = await contents(key,wire.cursor,fullAt,rows);
         const value = NORMALIZE_CURSOR.test(String(wire.cursor)) && proof.bytes+512 <= MAX_BYTES ?
             {version:2,cursor:wire.cursor,savedAt:Date.now(),fullAt,rows,count:rows.length,...proof} : null;
         let accepted;
-        try { accepted = await commit(db,key,oldCursor,generation,value,options.current); }
+        try { accepted = await commit(db,key,oldCursor,generation,value,accept); }
         catch (_) {
             if (!options.current()) throw new Error('STALE_SESSION');
             // Without compare-and-set we cannot tell whether another tab advanced the base.
@@ -226,7 +232,7 @@
         }
         if (!options.current()) throw new Error('STALE_SESSION');
         if (!accepted) return {success:false,error:'STALE_VEHICLE_SNAPSHOT'};
-        return Object.assign({},reply,{vehicles:rows});
+        return Object.assign({},reply,{vehicles:rows,vehicleSyncRemoved_:wire.kind==='delta' ? wire.removed : []});
     }
 
     async function get(options) {

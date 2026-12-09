@@ -12,10 +12,10 @@
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
   
-  <link rel="stylesheet" href="common.css?v=20261208-v68r9" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
-  <script src="app.js?v=20261208-v68r9" integrity="sha256-NKrNAC6O844o7oftFcGkLGfhsX6CWX1/Ht0735RIVFw= sha256-dvKH7Xe4tlDpvkWwyQMHunHuIspzfHGw7J5VRoSpHYk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
-  <script src="ring-vehicle-sync.js?v=20261208-v68r9" integrity="sha256-OQO3IIydMnaTqSPWytI6VgNNLKfCORq9teIxix3hqAQ= sha256-vvB/d90Bni3aWSHisSU8pn1rB0FwJoLebRLqqa+cgTQ=" defer></script>
-  <script src="theme.js?v=20261208-v68r9" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
+  <link rel="stylesheet" href="common.css?v=20261209-v68r9-preview-fix4" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
+  <script src="app.js?v=20261209-v68r9-preview-fix4" integrity="sha256-QY4MUuhRz7z8uECwy7DtNtoLXONhhku6/hZ5MNatCA0= sha256-dwt+Xn/S7uPdfCadDMRJOXpqnGsBdUDBScHSrYlzStk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <script src="ring-vehicle-sync.js?v=20261209-v68r9-preview-fix4" integrity="sha256-bWNv9j71B64jw6uCmBb9mAZZZ/WzYJwUHumoMCAbKDE= sha256-zGw7pU8CNm/mQlTOTV5iopZTWe0EoHvKIsdXpb9Q7Zo=" defer></script>
+  <script src="theme.js?v=20261209-v68r9-preview-fix4" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
   
   <style>
     body {
@@ -58,8 +58,8 @@
       }
     }
   </style>
-<script src="owner-platform.js?v=20261208-v68r9" integrity="sha256-pVDihen6uQ8UCRJc1onZON265llESVZwHBbK8wTkPeM= sha256-TT01wpxdLyIyV1gd8OGJDrsjDZumDKGe/skXK59H+64="></script>
-<script src="owner-platform-ui.js?v=20261208-v68r9" integrity="sha256-EcIhWdinmjTR/BajLC7LF+6xmiVG1xXE91hB4s3meLA= sha256-aakPiuQc4iNIiN6htemj9o33z/wT9Jn4Og1V/j6M5mk="></script>
+<script src="owner-platform.js?v=20261209-v68r9-preview-fix4" integrity="sha256-pVDihen6uQ8UCRJc1onZON265llESVZwHBbK8wTkPeM= sha256-TT01wpxdLyIyV1gd8OGJDrsjDZumDKGe/skXK59H+64="></script>
+<script src="owner-platform-ui.js?v=20261209-v68r9-preview-fix4" integrity="sha256-EcIhWdinmjTR/BajLC7LF+6xmiVG1xXE91hB4s3meLA= sha256-aakPiuQc4iNIiN6htemj9o33z/wT9Jn4Og1V/j6M5mk="></script>
 <style>#ringAuthorizedPaper{display:none!important}@media print{html body> :not(#ringAuthorizedPaper){display:none!important}html body>#ringAuthorizedPaper{display:block!important}}</style></head>
 <body>
   <div class="container">
@@ -108,7 +108,7 @@
 
     window.ringDetailBlockPage_ = ringUserDetailBlockSensitiveView_;
     window.ringDetailRerenderAuthorized_ = function () { render(false); };
-    function loadAndRender() { return ringReloadAuthorizedDetail_(vin, logId); }
+    function loadAndRender() { return ringReloadAuthorizedDetail_(vin, logId, {paintPreview:row=>render(false,row)}); }
     window.ringDetailPageReloadAfterBfCache_ = loadAndRender;
     function ringUserDetailBackgroundSync_() { return loadAndRender(); }
 
@@ -124,7 +124,7 @@
       o1:'エアタンク', o2:'異臭確認', o3:'その他異常'
     };
 
-    function render(showOverlay) {
+    function render(showOverlay, previewRow) {
       if (showOverlay !== false && typeof showLoading === 'function') {
         showLoading("読込中", "読み込み中…");
       }
@@ -132,7 +132,7 @@
       const generation = ringDetailLoadGeneration_;
       const paint = () => {
         if (generation !== ringDetailLoadGeneration_) return;
-        const log = ringDetailFindAuthorizedLog_(vin, logId);
+        const log = previewRow || ringDetailFindAuthorizedLog_(vin, logId);
         const content = document.getElementById("content");
 
         if (!log) {
@@ -140,8 +140,9 @@
           return;
         }
 
-        if (typeof ringDetailBeginAuthorizedView_ === 'function') ringDetailBeginAuthorizedView_(vin, logId);
-        document.querySelectorAll('.ring-btn-print-sheet').forEach(function (btn) {
+        if (previewRow) ringDetailSetPrintAndEditDisabled_(true);
+        if (!previewRow && typeof ringDetailBeginAuthorizedView_ === 'function') ringDetailBeginAuthorizedView_(vin, logId);
+        if (!previewRow) document.querySelectorAll('.ring-btn-print-sheet').forEach(function (btn) {
           btn.removeAttribute('disabled');
           btn.style.display = '';
           btn.removeAttribute('aria-hidden');
@@ -199,7 +200,7 @@
             ringOwnerPlatformUi.wireDetailVisibilityToggle(entry, vin, paintUserDetailVisibility_);
           }
         }
-        paintUserDetailVisibility_(log);
+        if (!previewRow) paintUserDetailVisibility_(log);
 
         content.innerHTML = `
           <div class="card">
@@ -225,7 +226,7 @@
             ${log.hasPhoto ? '<img id="historyPhoto" alt="整備写真" style="max-width:100%">' : ''}
           </div>
         `;
-        ringOwnerPlatformUi.loadHistoryPhotoIfNeeded(log, vin, document.getElementById("historyPhoto"));
+        if (!previewRow) ringOwnerPlatformUi.loadHistoryPhotoIfNeeded(log, vin, document.getElementById("historyPhoto"));
         hideLoading();
       };
       if (showOverlay === false) paint(); else setTimeout(paint,300);

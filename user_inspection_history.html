@@ -12,10 +12,10 @@
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
   
-  <link rel="stylesheet" href="common.css?v=20261208-v68r9" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
-  <script src="app.js?v=20261208-v68r9" integrity="sha256-NKrNAC6O844o7oftFcGkLGfhsX6CWX1/Ht0735RIVFw= sha256-dvKH7Xe4tlDpvkWwyQMHunHuIspzfHGw7J5VRoSpHYk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
-  <script src="ring-vehicle-sync.js?v=20261208-v68r9" integrity="sha256-OQO3IIydMnaTqSPWytI6VgNNLKfCORq9teIxix3hqAQ= sha256-vvB/d90Bni3aWSHisSU8pn1rB0FwJoLebRLqqa+cgTQ=" defer></script>
-  <script src="theme.js?v=20261208-v68r9" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
+  <link rel="stylesheet" href="common.css?v=20261209-v68r9-preview-fix4" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
+  <script src="app.js?v=20261209-v68r9-preview-fix4" integrity="sha256-QY4MUuhRz7z8uECwy7DtNtoLXONhhku6/hZ5MNatCA0= sha256-dwt+Xn/S7uPdfCadDMRJOXpqnGsBdUDBScHSrYlzStk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <script src="ring-vehicle-sync.js?v=20261209-v68r9-preview-fix4" integrity="sha256-bWNv9j71B64jw6uCmBb9mAZZZ/WzYJwUHumoMCAbKDE= sha256-zGw7pU8CNm/mQlTOTV5iopZTWe0EoHvKIsdXpb9Q7Zo=" defer></script>
+  <script src="theme.js?v=20261209-v68r9-preview-fix4" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
   
   <style>
     /* 34pxグリッド設計：全ページ共通のノート規格に統一 */
@@ -230,6 +230,10 @@
 
     let fetchedData = [];
     let dailyFetchState = 'loading';
+    let dailyRead = 0;
+    let dailyAccessDenied = false;
+    let dailyPreview;
+    let previewVisible = false;
     let currentView = 'cal';
     let curYear, curMonth; // 0-indexed month
 
@@ -238,6 +242,17 @@
     }
 
     const dailyViewCurrent = ringGuardInspectionPage_();
+    function clearDailyPreviewDetail_() {
+      document.getElementById('popupOverlay').classList.remove('open');
+      for (const id of ['popupDate','popupItems','popupMemo']) document.getElementById(id)?.replaceChildren();
+      listCache = [];
+    }
+    function showDeviceInspections_() {
+      fetchedData = [];
+      dailyFetchState = 'loading';
+      buildYMSelectors();
+      render();
+    }
     window.addEventListener('DOMContentLoaded', () => {
       if (!vin) {
         alert("車両データが見つかりません。");
@@ -250,27 +265,75 @@
         location.href = `inspection_user.html?vin=${encodeURIComponent(vin)}`;
       };
 
-      showLoading("読込中", "読み込み中…");
-      (async () => {
-        await fetchLocalHistory();
-        hideLoading();
-      })();
+      const now = new Date();
+      curYear = now.getFullYear();
+      curMonth = now.getMonth();
+      // Only this user's device-authored inspection data uses the existing offline path.
+      showDeviceInspections_();
+      void fetchLocalHistory();
     });
+    document.addEventListener('visibilitychange', () => {
+      if (!vin || !dailyViewCurrent() || curYear == null) return;
+      if (document.hidden) {
+        ++dailyRead;
+        dailyPreview?.cancel();
+        previewVisible=false;
+        fetchedData = [];
+        dailyFetchState = 'loading';
+        clearDailyPreviewDetail_();
+        render();
+      } else {
+        showDeviceInspections_();
+        void fetchLocalHistory(true);
+      }
+    });
+    window.addEventListener('online', () => { if (vin && dailyViewCurrent() && !document.hidden) void fetchLocalHistory(); });
 
     // ローカル + GAS（C-04 マージ）
-    async function fetchLocalHistory() {
+    async function fetchLocalHistory(force = false) {
       const context = ringCaptureRequestContext_();
-      const read = await ringDailyReadForView_(vin);
-      if (!dailyViewCurrent() || !ringRequestContextIsCurrent_(context)) return;
-      dailyFetchState = read.state;
-      fetchedData = read.rows;
-
-      const now = new Date();
-      curYear  = now.getFullYear();
-      curMonth = now.getMonth();
-
-      buildYMSelectors();
-      render();
+      const request = ++dailyRead;
+      const current=()=>request===dailyRead && dailyViewCurrent() && !document.hidden && ringRequestContextIsCurrent_(context);
+      function makePreview() {
+        return dailyPreview=ringDisplayPreview_('daily',_normalize(vin),rows=>{
+          if (!current() || dailyAccessDenied) return false;
+          const next=rows.filter(r=>ringDailyPreviewMatches_(r,vin,getCurrentProfile()));
+          const changed=JSON.stringify(fetchedData)!==JSON.stringify(next);
+          fetchedData=next;
+          dailyFetchState='local';
+          previewVisible=true;
+          if (changed) { clearDailyPreviewDetail_(); buildYMSelectors(); }
+          render(!changed);
+        },()=>{
+          previewVisible=false;
+          fetchedData=[];
+          dailyFetchState='loading';
+          clearDailyPreviewDetail_();
+          buildYMSelectors();
+          render();
+        });
+      }
+      const cached=dailyFetchState==='loading' ? makePreview().load() : null;
+      const read = await ringDailyReadForView_(vin, {force});
+      if (!current()) return;
+      if (read.state==='failed' && (dailyFetchState==='loaded' || previewVisible || await cached) &&
+          current() && (dailyFetchState==='loaded' || previewVisible)) return;
+      if (!current()) return;
+      const state=read.state==='loaded' && !(dailyPreview || makePreview()).authorize(read.lease,read.rows) ? 'denied' : read.state;
+      if (state!=='loaded') dailyPreview?.cancel();
+      previewVisible=false;
+      if (state === 'denied' || state === 'loaded') dailyAccessDenied = state === 'denied';
+      const rows = dailyAccessDenied || state!=='loaded' ? [] : read.rows;
+      const changed = JSON.stringify(fetchedData) !== JSON.stringify(rows);
+      const scrollY = window.scrollY;
+      dailyFetchState = state;
+      fetchedData = rows;
+      if (changed) {
+        clearDailyPreviewDetail_();
+        buildYMSelectors();
+      }
+      render(changed === false);
+      if (changed && rows.length && scrollY) ringRestoreScrollY_(scrollY);
     }
 
     // 年月セレクタの構築
@@ -308,16 +371,28 @@
       render();
     }
 
-    function render() {
+    function render(skipUnchanged) {
       if (!dailyViewCurrent()) return;
       const status = document.getElementById('dailyUserReadState');
-      status.textContent = ringDailyReadStateText_(dailyFetchState);
+      status.textContent = dailyFetchState === 'local' ? '前回確認した本人の点検を表示しています。' : ringDailyReadStateText_(dailyFetchState);
       status.hidden = !status.textContent;
       document.getElementById('dailyUserPrint').disabled = dailyFetchState !== 'loaded' || !recordsThisMonth_(fetchedData).length;
       for (const id of ['calView','listView']) document.getElementById(id).hidden = !fetchedData.length && !status.hidden;
-      if (!fetchedData.length && !status.hidden) return;
+      if (!fetchedData.length && !status.hidden) {
+        const area = document.getElementById('listArea');
+        ringClearBatchedList_(area);
+        area.replaceChildren();
+        document.getElementById('calView').querySelector('#calGrid')?.replaceChildren();
+        return;
+      }
+      if (skipUnchanged && fetchedData.length) return;
       if (currentView === 'cal') renderCalendar();
       else renderList();
+      if (currentView === 'cal') {
+        const area = document.getElementById('listArea');
+        ringClearBatchedList_(area);
+        area.replaceChildren();
+      } else document.getElementById('calGrid').replaceChildren();
     }
 
     // ユーザー点検の項目定義（inspection_user.html と共通）

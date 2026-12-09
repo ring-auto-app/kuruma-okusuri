@@ -11,10 +11,10 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
-  <link rel="stylesheet" href="common.css?v=20261208-v68r9" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
-  <script src="app.js?v=20261208-v68r9" integrity="sha256-NKrNAC6O844o7oftFcGkLGfhsX6CWX1/Ht0735RIVFw= sha256-dvKH7Xe4tlDpvkWwyQMHunHuIspzfHGw7J5VRoSpHYk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
-  <script src="ring-vehicle-sync.js?v=20261208-v68r9" integrity="sha256-OQO3IIydMnaTqSPWytI6VgNNLKfCORq9teIxix3hqAQ= sha256-vvB/d90Bni3aWSHisSU8pn1rB0FwJoLebRLqqa+cgTQ=" defer></script>
-  <script src="theme.js?v=20261208-v68r9" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
+  <link rel="stylesheet" href="common.css?v=20261209-v68r9-preview-fix4" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
+  <script src="app.js?v=20261209-v68r9-preview-fix4" integrity="sha256-QY4MUuhRz7z8uECwy7DtNtoLXONhhku6/hZ5MNatCA0= sha256-dwt+Xn/S7uPdfCadDMRJOXpqnGsBdUDBScHSrYlzStk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <script src="ring-vehicle-sync.js?v=20261209-v68r9-preview-fix4" integrity="sha256-bWNv9j71B64jw6uCmBb9mAZZZ/WzYJwUHumoMCAbKDE= sha256-zGw7pU8CNm/mQlTOTV5iopZTWe0EoHvKIsdXpb9Q7Zo=" defer></script>
+  <script src="theme.js?v=20261209-v68r9-preview-fix4" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
   <style>
     .car-vin  { font-size: 12px; color: var(--muted); font-weight: 800; line-height: 17px; }
     .car-name { font-size: 18px; font-weight: 900; color: var(--text); line-height: 34px; margin: 0 0 17px; }
@@ -287,7 +287,8 @@
 
   function isInspectionEditableToday_(item) {
       const profile = getCurrentProfile();
-      return !!profile?.shopId && ['master','staff','inspector'].includes(profile.role) && ringDailyHistoryDateIso_(item) === ringTodayIsoLocal_();
+      return dailyFetchState==='loaded' && !!profile?.shopId &&
+        ['master','staff','inspector'].includes(profile.role) && ringDailyHistoryDateIso_(item) === ringTodayIsoLocal_();
     }
 
     function openEditInspection(logId, event) {
@@ -333,6 +334,22 @@
     inspectionData.forEach(g => g.items.forEach(it => { itemNameMap[it.id] = it.name; }));
 
     const dailyViewCurrent = ringGuardInspectionPage_();
+    let dailyReadGeneration = 0;
+    let dailyPreview;
+    function clearDisplayedDaily(state='loading') {
+      clearDailyDetails();
+      fetchedData=[];
+      dailyFetchState=state;
+      document.getElementById('dailyPrintBtn').disabled=true;
+      document.getElementById('ringAuthorizedPaper')?.remove();
+      buildYMSelectors();
+      render();
+    }
+    function clearDailyDetails() {
+      document.getElementById('popupOverlay').classList.remove('open');
+      for (const id of ['popupDate','popupItems','popupMemo']) document.getElementById(id).replaceChildren();
+      document.getElementById('popupDetailBtn').onclick = null;
+    }
     const beginVehicleHeading = ringHistoryVehicleHeading_(dailyViewCurrent, () => {
       for (const id of ['dispName','dispVin']) {
         const field = document.getElementById(id);
@@ -343,17 +360,25 @@
       document.getElementById('dispVin').textContent = 'VIN: ' + vehicle.vin;
     });
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) beginVehicleHeading();
-      else if (dailyViewCurrent()) void refreshVehicleHeading();
+      if (!dailyViewCurrent() || curYear == null) return;
+      if (document.hidden) {
+        ++dailyReadGeneration;
+        ++ringVehicleReadSerial_;
+        beginVehicleHeading();
+        dailyPreview?.cancel();
+        clearDisplayedDaily();
+      } else void fetchLocalHistory(true);
     });
     window.addEventListener('offline', () => { beginVehicleHeading(); });
-    async function refreshVehicleHeading() {
-      const show = beginVehicleHeading();
-      const read = await ringDailyReadForView_(currentVin, {force:true});
-      if (read.state === 'loaded') await show(currentVin);
-    }
+    window.addEventListener('online', () => {
+      if (curYear != null && !document.hidden && dailyViewCurrent()) void fetchLocalHistory();
+    });
     window.addEventListener('DOMContentLoaded', () => {
-      showLoading("読込中", "履歴を読み込み中…");
+      const [year, month] = ringTodayIsoLocal_().split('-').map(Number);
+      curYear = year;
+      curMonth = month - 1;
+      buildYMSelectors();
+      render();
       (async () => {
         var back = document.getElementById('dailyHistBackLink');
         if (back) {
@@ -369,26 +394,51 @@
         if (!dailyViewCurrent()) return;
         if (new URLSearchParams(location.search).get('from') === 'rental_fleet' && typeof ringNoteFleetBackOriginForVin_ === 'function') ringNoteFleetBackOriginForVin_(currentVin);
         var cta = document.getElementById('dailyEntryCta'); if (cta && ringDailyHistoryShopInputEnabled_()) { cta.hidden = false; var b = document.getElementById('btnTodayInspection'); if (b) b.onclick = function (e) { e && e.preventDefault(); goTodayInspectionInput(); }; }
-        hideLoading();
       })();
     });
 
-    async function fetchLocalHistory() {
-      const showVehicleHeading = beginVehicleHeading();
+    async function fetchLocalHistory(force = false) {
+      if (!dailyViewCurrent() || document.hidden) return;
+      const generation = ++dailyReadGeneration;
+      const finishVehicleHeading = beginVehicleHeading(currentVin);
       const context = ringCaptureRequestContext_();
-      const result = await ringDailyReadForView_(currentVin);
-      if (!dailyViewCurrent() || !ringRequestContextIsCurrent_(context)) return;
+      const current=()=>generation===dailyReadGeneration && !document.hidden &&
+        dailyViewCurrent() && ringRequestContextIsCurrent_(context);
+      function makePreview() {
+        return dailyPreview=ringDisplayPreview_('daily',_normalize(currentVin),rows=>{
+          if (!current() || !profile?.shopId) return false;
+          fetchedData=rows.filter(row=>ringDailyPreviewMatches_(row,currentVin,profile));
+          dailyFetchState='local';
+          document.getElementById('dailyPrintBtn').disabled=true;
+          buildYMSelectors();
+          render();
+        },()=>clearDisplayedDaily());
+      }
+      const cached=dailyFetchState==='loading' ? makePreview().load() : null;
+      const result = await ringDailyReadForView_(currentVin, {force});
+      if (!current()) return;
+      if (result.state==='failed' && (['loaded','local'].includes(dailyFetchState) || await cached) &&
+          current() && ['loaded','local'].includes(dailyFetchState)) return;
+      if (!current()) return;
+      const ok=result.state==='loaded' && (dailyPreview || makePreview()).authorize(result.lease,result.rows);
+      if (!ok) {
+        dailyPreview?.cancel();
+        void finishVehicleHeading?.(false);
+        clearDisplayedDaily(result.state==='loaded'?'denied':result.state);
+        return;
+      }
+      const changed = dailyFetchState !== 'loaded' || JSON.stringify(fetchedData) !== JSON.stringify(result.rows);
+      const scrollY = window.scrollY;
       dailyFetchState = result.state;
-      if (result.state === 'loaded') void showVehicleHeading(currentVin);
+      void finishVehicleHeading?.(result.state === 'loaded');
       fetchedData = result.rows;
       document.getElementById('dailyPrintBtn').disabled = dailyFetchState !== 'loaded' || !result.rows.length;
-
-      const [year, month] = ringTodayIsoLocal_().split('-').map(Number);
-      curYear = year;
-      curMonth = month - 1;
-
-      buildYMSelectors();
-      render();
+      if (changed || result.state !== 'loaded') {
+        clearDailyDetails();
+        buildYMSelectors();
+      }
+      render(!changed && fetchedData.length > 0);
+      if (changed && result.state === 'loaded' && scrollY) ringRestoreScrollY_(scrollY);
     }
 
     function buildYMSelectors() {
@@ -431,12 +481,14 @@
       render();
     }
 
-    function render() {
+    function render(skipUnchanged) {
       if (!dailyViewCurrent()) return;
       const status = ringDailyReadStateText_(dailyFetchState);
       if (status && !fetchedData.length) {
         const target = document.getElementById('listArea');
         ringClearBatchedList_(target);
+        target.replaceChildren();
+        document.getElementById('calGrid').replaceChildren();
         const state = document.getElementById('dailyReadState');
         state.textContent = status;
         state.hidden = false;
@@ -445,8 +497,15 @@
       }
       document.getElementById('dailyReadState').hidden = true;
       for (const id of ['calView','listView']) document.getElementById(id).hidden = false;
+      if (skipUnchanged) return;
       if (currentView === 'cal') renderCalendar();
       else renderList();
+      // The hidden alternate view must not keep old protected rows.
+      if (currentView === 'cal') {
+        const area = document.getElementById('listArea');
+        ringClearBatchedList_(area);
+        area.replaceChildren();
+      } else document.getElementById('calGrid').replaceChildren();
     }
 
     // ─── 良否判定 ───
