@@ -688,7 +688,7 @@ function ringRequestContextIsCurrent_(ctx) {
 const RING_PREVIEW_PREFIX_ = 'ring_preview_v1:';
 // Display cache is session-scoped (no wall-clock display TTL). Delta checkpoint
 // reuse keeps its own window inside ring-vehicle-sync.js.
-const RING_PREVIEW_DISPLAY_VERSION_ = '20261209-v68r9-preview-fix5';
+const RING_PREVIEW_DISPLAY_VERSION_ = '20261209-v68r9-preview-fix6';
 const RING_PREVIEW_SESSION_MARK_ = 'ring_preview_display_session_v1';
 const RING_PREVIEW_DISPLAY_VERSION_KEY_ = 'ring_preview_display_version_v1';
 const RING_PREVIEW_REVOCATION_ = 'ring-preview-revoked';
@@ -884,9 +884,10 @@ async function ringPreviewRead_(ticket) {
         if (!k || !ticket.current()) return null;
         const entry = JSON.parse(sessionStorage.getItem(k.entry) || 'null');
         // Display cache has no wall-clock TTL. Validity is session + fence + ACL.
-        if (entry?.version !== 3 || !Array.isArray(entry.rows) || !Number.isSafeInteger(entry.at) ||
-            !Number.isSafeInteger(entry.started) || !Number.isSafeInteger(entry.baseGen) ||
-            entry.started <= ringPreviewFence_(k.fence)) return null;
+        // Empty row sets are not reusable previews (avoid "no records" before refresh).
+        if (entry?.version !== 3 || !Array.isArray(entry.rows) || !entry.rows.length ||
+            !Number.isSafeInteger(entry.at) || !Number.isSafeInteger(entry.started) ||
+            !Number.isSafeInteger(entry.baseGen) || entry.started <= ringPreviewFence_(k.fence)) return null;
         if (await ringPreviewHash_(JSON.stringify([3,k.entry,entry.started,entry.at,entry.baseGen,entry.rows])) !== entry.proof) return null;
         const lease = {
             at:entry.at,
@@ -1047,8 +1048,9 @@ function ringVehiclePreviewRows_(rows, profile) {
     });
 }
 function ringOwnShopPreviewLogs_(rows, profile) {
-    if (!profile?.shopId) return [];
-    return rows.filter(row=>row.shopId===profile.shopId).map(row=>{
+    const shopId = String(profile?.shopId || '').trim();
+    if (!shopId) return [];
+    return rows.filter(row=>String(row.shopId || '').trim()===shopId).map(row=>{
         const {log_id,vin,date,mileage,title,shopId,shopName,shopType,factoryType,parts,memo,
             createdAt,updatedAt,visibility,documentType,works,partsItems,legalInspectionDue,nextShaken} = row;
         return {log_id,vin,date,mileage,title,shopId,shopName,shopType,factoryType,parts,memo,
@@ -1056,16 +1058,16 @@ function ringOwnShopPreviewLogs_(rows, profile) {
     });
 }
 function ringOwnMaintenancePreviewLogs_(rows,profile) {
-    if (profile?.shopId) return ringOwnShopPreviewLogs_(rows,profile);
+    if (String(profile?.shopId || '').trim()) return ringOwnShopPreviewLogs_(rows,profile);
     if (!profile?.userId) return [];
     // History_Events N / staffId is the recorded author for personal input.
     // Do not infer authorship from visibility, owner period, or a blank shop.
-    return rows.filter(row=>row.shopId==='' && row.staffId===String(profile.userId) && row.shopType==='user')
+    return rows.filter(row=>!String(row.shopId || '').trim() && row.staffId===String(profile.userId) && row.shopType==='user')
         .map(({log_id,vin,date,mileage,title,parts,memo,shopId,shopType,staffId,createdAt,updatedAt,works,partsItems})=>
             ({log_id,vin,date,mileage,title,parts,memo,shopId,shopType,staffId,createdAt,updatedAt,works,partsItems}));
 }
 function ringMaintenancePreviewKind_(log) {
-    return (getCurrentProfile()?.shopId ? 'shop-' : 'own-') + (log ? 'log' : 'history');
+    return (String(getCurrentProfile()?.shopId || '').trim() ? 'shop-' : 'own-') + (log ? 'log' : 'history');
 }
 
 async function ringReadMaintenanceDetailPreview_(vin, logId) {
@@ -3922,8 +3924,15 @@ async function syncMaintenanceHistoryForVin(vin, options) {
         if (id && !logs.length) void ringPreviewRevoke_(preview);
         else {
             const own=ringOwnMaintenancePreviewLogs_(logs,getCurrentProfile());
-            // Publish the display copy before the caller renders navigation links.
-            await ringPreviewSave_(lease,own);
+            // Only persist eligible own/own-shop rows. Never write an empty
+            // display entry that later paints as "no records" before refresh.
+            if (own.length) await ringPreviewSave_(lease,own);
+            else if (!id && !logs.length) {
+                try {
+                    const k = await preview.key;
+                    if (k) sessionStorage.removeItem(k.entry);
+                } catch (_) { /* optional storage */ }
+            }
             if (!ringRequestContextIsCurrent_(context) || ringHistoryReads_.get(key) !== request ||
                 !ringPreviewValid_(lease,key)) return {ok:false,error:'STALE_SESSION',logs:[],empty:false};
         }
