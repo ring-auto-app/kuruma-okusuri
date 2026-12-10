@@ -12,10 +12,10 @@
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
   
-  <link rel="stylesheet" href="common.css?v=20261209-v68r9-preview-fix6" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
-  <script src="app.js?v=20261209-v68r9-preview-fix6" integrity="sha256-xcGQw+YkOK8gyKzU25ANvRPizXQLRb1BRkG6k/JAZbM= sha256-A+7reEPWMWWE/L8j/NEH6hj36TC37a+lNChte7MgoZs=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
-  <script src="ring-vehicle-sync.js?v=20261209-v68r9-preview-fix6" integrity="sha256-bWNv9j71B64jw6uCmBb9mAZZZ/WzYJwUHumoMCAbKDE= sha256-zGw7pU8CNm/mQlTOTV5iopZTWe0EoHvKIsdXpb9Q7Zo=" defer></script>
-  <script src="theme.js?v=20261209-v68r9-preview-fix6" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
+  <link rel="stylesheet" href="common.css?v=20261210-v68r9-preview-prefetch-v2-acl1" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
+  <script src="app.js?v=20261210-v68r9-preview-prefetch-v2-acl1" integrity="sha256-lomG8+WMZySMBVMEMki4YyhBvTWky3Ii2XRVRtItcnk= sha256-hZ09aW4H2X881qiQXeB0yJBraj3ceBofOzxke75qRnk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <script src="ring-vehicle-sync.js?v=20261210-v68r9-preview-prefetch-v2-acl1" integrity="sha256-bWNv9j71B64jw6uCmBb9mAZZZ/WzYJwUHumoMCAbKDE= sha256-zGw7pU8CNm/mQlTOTV5iopZTWe0EoHvKIsdXpb9Q7Zo=" defer></script>
+  <script src="theme.js?v=20261210-v68r9-preview-prefetch-v2-acl1" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
   
   <style>
     /* 34pxグリッド設計：全ページ共通のノート規格に統一 */
@@ -185,17 +185,49 @@
           if (!car || !active()) return false;
           detailPreviewVisible=true;
           paintVehicleSummary(car);
-          setDetailText('carLastMaint','---');
-          setDetailText('carMileage','---');
-          area.textContent='整備履歴の閲覧権限を確認しています…';
-          historySignature=null;
+          if (historySignature === null) {
+            setDetailText('carLastMaint','---');
+            setDetailText('carMileage','---');
+            area.textContent='整備履歴の閲覧権限を確認しています…';
+          }
           document.getElementById('dailyBtn').removeAttribute('href');
           document.getElementById('historyBtn').removeAttribute('href');
         },()=>clearVehicleDetail(false),targetVin);
       }
+      function paintHistoryPreview(rows) {
+        if (!active()) return false;
+        const own = typeof ringOwnMaintenancePreviewLogs_ === 'function'
+          ? ringOwnMaintenancePreviewLogs_(rows, profile) : [];
+        const logs = own.filter(row => _normalize(row.vin) === _normalize(targetVin))
+          .slice().sort((a,b)=>new Date(b.date)-new Date(a.date));
+        if (!logs.length) return false;
+        const latest = logs[0];
+        setDetailText('carLastMaint', latest?.date || '---');
+        setDetailText('carMileage', latest?.mileage != null ? `${latest.mileage} km` : '---');
+        const signature = typeof ringMaintenanceLogsFullSignature_ === 'function'
+          ? ringMaintenanceLogsFullSignature_(logs) : String(logs.length);
+        if (signature !== historySignature) {
+          renderHistoryList(logs);
+          historySignature = signature;
+        }
+        return true;
+      }
+      function makeHistoryPreview() {
+        const kind = typeof ringMaintenancePreviewKind_ === 'function'
+          ? ringMaintenancePreviewKind_(false) : 'shop-history';
+        return historyListPreview=ringDisplayPreview_(kind,_normalize(targetVin),paintHistoryPreview,()=>{
+          historySignature=null;
+          setDetailText('carLastMaint','---');
+          setDetailText('carMileage','---');
+          area.replaceChildren();
+        });
+      }
+      let historyListPreview=null;
       const cached=vehicleReady || detailPreviewVisible ? null : makePreview().load();
+      const historyCached=historySignature !== null ? null : makeHistoryPreview().load();
       const vehicleRead = ringSyncVehiclesForList_().catch(error=>({ok:false,error}));
-      const historyRead = syncMaintenanceHistoryForVin(targetVin,{force:true}).catch(() => null);
+      // Coalesce with startup warm; do not force-skip the shared inflight read.
+      const historyRead = syncMaintenanceHistoryForVin(targetVin).catch(() => null);
       try {
         const reply = await vehicleRead;
         if (!active()) return;
@@ -213,10 +245,13 @@
         const historyPath = profile?.shopId ? 'history.html' : 'user_history.html';
         document.getElementById("dailyBtn").href = `${inspectPath}?vin=${encodeURIComponent(targetVin)}`;
         document.getElementById("historyBtn").href = `${historyPath}?vin=${encodeURIComponent(targetVin)}`;
+        await historyCached;
+        if (!active() || !vehicleReady) return;
         const history = await historyRead;
         if (!active() || !vehicleReady) return;
         if (!history?.ok) {
-          if (!ringPreviewDenied_(history?.gasError || history?.error) && historySignature !== null) return;
+          if (!ringPreviewDenied_(history?.gasError || history?.error) &&
+              (historySignature !== null || await (historyCached || makeHistoryPreview().load()))) return;
           stopHistoryLease?.();
           historySignature = null;
           setDetailText("carLastMaint", "---");
@@ -225,6 +260,8 @@
           return;
         }
         if (!ringPreviewValid_(history.lease,_normalize(targetVin))) return;
+        historyListPreview ||= makeHistoryPreview();
+        historyListPreview.authorize(history.lease, history.logs || []);
         stopHistoryLease?.();
         if (history.lease) stopHistoryLease=ringWatchPreview_(history.lease,[],_normalize(targetVin),()=>{
           historySignature=null;

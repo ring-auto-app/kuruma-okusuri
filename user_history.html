@@ -12,10 +12,10 @@
   <link rel="manifest" href="manifest.json">
     <title>車のお薬手帳</title>
   
-  <link rel="stylesheet" href="common.css?v=20261209-v68r9-preview-fix6" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
-  <script src="app.js?v=20261209-v68r9-preview-fix6" integrity="sha256-xcGQw+YkOK8gyKzU25ANvRPizXQLRb1BRkG6k/JAZbM= sha256-A+7reEPWMWWE/L8j/NEH6hj36TC37a+lNChte7MgoZs=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
-  <script src="ring-vehicle-sync.js?v=20261209-v68r9-preview-fix6" integrity="sha256-bWNv9j71B64jw6uCmBb9mAZZZ/WzYJwUHumoMCAbKDE= sha256-zGw7pU8CNm/mQlTOTV5iopZTWe0EoHvKIsdXpb9Q7Zo=" defer></script>
-  <script src="theme.js?v=20261209-v68r9-preview-fix6" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
+  <link rel="stylesheet" href="common.css?v=20261210-v68r9-preview-prefetch-v2-acl1" integrity="sha256-XmnLQPdptTBMp0DxcpfuwvGkEXKCAfdy694c+xmnfPo= sha256-mZqFtXH40iMZRfkfaV0q16ZQziJ2DUog7rUy/XB/oBs=">
+  <script src="app.js?v=20261210-v68r9-preview-prefetch-v2-acl1" integrity="sha256-lomG8+WMZySMBVMEMki4YyhBvTWky3Ii2XRVRtItcnk= sha256-hZ09aW4H2X881qiQXeB0yJBraj3ceBofOzxke75qRnk=" crossorigin="anonymous" onerror="window.__ringAppLoadFailed=true;window.addEventListener('DOMContentLoaded',function(){var p=document.createElement('div');p.id='ringAppUpdateError';p.setAttribute('role','alert');p.style.cssText='padding:32px;background:white;color:#18344e;font:16px sans-serif';p.textContent='アプリの更新を確認できません。通信を確認して再読み込みしてください。端末内のデータは保持されています。';var b=document.createElement('button');b.textContent='再読み込み';b.onclick=function(){location.reload();};p.appendChild(b);document.body.replaceChildren(p);},{once:true})"></script>
+  <script src="ring-vehicle-sync.js?v=20261210-v68r9-preview-prefetch-v2-acl1" integrity="sha256-bWNv9j71B64jw6uCmBb9mAZZZ/WzYJwUHumoMCAbKDE= sha256-zGw7pU8CNm/mQlTOTV5iopZTWe0EoHvKIsdXpb9Q7Zo=" defer></script>
+  <script src="theme.js?v=20261210-v68r9-preview-prefetch-v2-acl1" integrity="sha256-l2ZlANbEBaPGHDpUAF4Xf9lltEITbJYAzAo5FCeWTso= sha256-uPKjfG3X2JoLHVogkmDLtGFX4Hht60bFLPuJEGzkvxc="></script>
   
   <style>
     /* 掟1適用：34pxグリッド設計。色指定はすべて変数化 */
@@ -143,8 +143,8 @@
       border-radius: 6px; display: none;
     }
   </style>
-<script src="owner-platform.js?v=20261209-v68r9-preview-fix6" integrity="sha256-pVDihen6uQ8UCRJc1onZON265llESVZwHBbK8wTkPeM= sha256-TT01wpxdLyIyV1gd8OGJDrsjDZumDKGe/skXK59H+64="></script>
-<script src="owner-platform-ui.js?v=20261209-v68r9-preview-fix6" integrity="sha256-EcIhWdinmjTR/BajLC7LF+6xmiVG1xXE91hB4s3meLA= sha256-aakPiuQc4iNIiN6htemj9o33z/wT9Jn4Og1V/j6M5mk="></script>
+<script src="owner-platform.js?v=20261210-v68r9-preview-prefetch-v2-acl1" integrity="sha256-pVDihen6uQ8UCRJc1onZON265llESVZwHBbK8wTkPeM= sha256-TT01wpxdLyIyV1gd8OGJDrsjDZumDKGe/skXK59H+64="></script>
+<script src="owner-platform-ui.js?v=20261210-v68r9-preview-prefetch-v2-acl1" integrity="sha256-EcIhWdinmjTR/BajLC7LF+6xmiVG1xXE91hB4s3meLA= sha256-aakPiuQc4iNIiN6htemj9o33z/wT9Jn4Og1V/j6M5mk="></script>
 <style>#ringAuthorizedPaper{display:none!important}@media print{html body> :not(#ringAuthorizedPaper){display:none!important}html body>#ringAuthorizedPaper{display:block!important}}</style></head>
 <body>
   <div class="container">
@@ -202,6 +202,11 @@
     let historyPreview;
     let historyViewGeneration = 0;
     let displayedLogs = null;
+    let searchTimer = 0;
+    let searchGen = 0;
+    let searchPending = false;
+    let searchFailed = false;
+    let searchFullLogs = null;
     function clearDisplayedHistory() {
       baseLogsCache = [];
       for (const id of ['historyArea','suggestionBox','ring-history-vis-host','searchBanner']) {
@@ -255,8 +260,10 @@
           function makePreview() {
             return historyPreview=ringDisplayPreview_('own-history',_normalize(targetVin),rows=>{
               if (settled || !current()) return false;
-              displayedLogs=historyRows().filter(row=>!isMaintenanceLogType(row))
-                .concat(ringOwnMaintenancePreviewLogs_(rows,getCurrentProfile()));
+              const slim = typeof ringHistoryListSlimRows_ === 'function'
+                ? ringHistoryListSlimRows_(rows, getCurrentProfile())
+                : ringOwnMaintenancePreviewLogs_(rows, getCurrentProfile());
+              displayedLogs=historyRows().filter(row=>!isMaintenanceLogType(row)).concat(slim);
               historyFetchState='cached';
               renderHistory(false,window.scrollY);
             },()=>{
@@ -273,13 +280,21 @@
           if (!result.ok && !ringPreviewDenied_(result.gasError || result.error)) await cached;
           if (!current()) return result;
           settled=true;
+          const denied = !!(result.denied ||
+            (typeof ringPreviewAccessDenied_ === 'function'
+              ? ringPreviewAccessDenied_(result.gasError || result.error)
+              : ringPreviewDenied_(result.gasError || result.error)));
           if (result.ok && (historyPreview || makePreview()).authorize(result.lease,result.logs)) {
-            displayedLogs=getLogsByVin(targetVin).filter(row=>!isMaintenanceLogType(row)).concat(result.logs);
+            const slim = typeof ringHistoryListSlimRows_ === 'function'
+              ? ringHistoryListSlimRows_(result.logs, getCurrentProfile())
+              : result.logs;
+            displayedLogs=getLogsByVin(targetVin).filter(row=>!isMaintenanceLogType(row)).concat(slim);
             historyFetchState='loaded';
-          } else if (result.ok || ringPreviewDenied_(result.gasError || result.error) ||
+          } else if (result.ok || denied ||
               !['loaded','cached'].includes(historyFetchState)) {
             historyPreview?.cancel();
             displayedLogs=[];
+            searchFullLogs = denied ? [] : searchFullLogs;
             historyFetchState='failed';
             clearDisplayedHistory();
           }
@@ -333,13 +348,61 @@
       return map;
     }
 
+    function scheduleKeywordSearch_(query) {
+      clearTimeout(searchTimer);
+      if (!query) {
+        searchGen++;
+        searchPending = false;
+        searchFailed = false;
+        searchFullLogs = null;
+        currentSearchQuery = '';
+        renderHistory(false, window.scrollY);
+        return;
+      }
+      currentSearchQuery = query;
+      searchPending = true;
+      searchFailed = false;
+      searchFullLogs = null;
+      renderHistory(false, window.scrollY);
+      const gen = ++searchGen;
+      searchTimer = setTimeout(async function () {
+        if (gen !== searchGen || !historyListCurrent()) return;
+        let result = { ok: false };
+        try {
+          result = await syncMaintenanceHistoryForVin(targetVin, { force: true });
+        } catch (e) {
+          result = { ok: false, error: e };
+        }
+        if (gen !== searchGen || !historyListCurrent()) return;
+        searchPending = false;
+        if (result && result.ok && Array.isArray(result.logs)) {
+          searchFailed = false;
+          searchFullLogs = result.logs;
+          const slim = typeof ringHistoryListSlimRows_ === 'function'
+            ? ringHistoryListSlimRows_(result.logs, getCurrentProfile())
+            : result.logs;
+          displayedLogs = getLogsByVin(targetVin).filter(row => !isMaintenanceLogType(row)).concat(slim);
+          historyFetchState = 'loaded';
+        } else if (result && (result.denied ||
+            (typeof ringPreviewAccessDenied_ === 'function' && ringPreviewAccessDenied_(result.gasError || result.error)))) {
+          searchFailed = false;
+          searchFullLogs = [];
+          displayedLogs = [];
+          historyFetchState = 'failed';
+        } else {
+          searchFailed = true;
+          searchFullLogs = null;
+        }
+        renderHistory(false, window.scrollY);
+      }, 450);
+    }
+
     // サジェスト候補を表示（入力時に呼ばれる）
     function showSuggestions() {
       if (!historyListCurrent()) return;
       const query = document.getElementById('searchInput').value.trim();
       const box   = document.getElementById('suggestionBox');
-      currentSearchQuery = query;
-      renderHistory(false, window.scrollY);
+      scheduleKeywordSearch_(query);
 
       if (!query) { box.style.display = 'none'; return; }
 
@@ -368,16 +431,14 @@
     function selectSuggestion(name) {
       document.getElementById('searchInput').value = name;
       document.getElementById('suggestionBox').style.display = 'none';
-      currentSearchQuery = name;
-      renderHistory(false, window.scrollY);
+      scheduleKeywordSearch_(name);
     }
 
     // 検索クリア
     function clearSearch() {
       document.getElementById('searchInput').value = '';
       document.getElementById('suggestionBox').style.display = 'none';
-      currentSearchQuery = '';
-      renderHistory(false, window.scrollY);
+      scheduleKeywordSearch_('');
     }
 
     window.addEventListener('DOMContentLoaded', () => {
@@ -423,9 +484,12 @@
 
         if (!historyListCurrent()) return;
         // このVINの全ログを取得（inspection_userも含む・VIN正規化比較）
-        const baseLogs = historyRows();
+        // キーワード検索中は全文取得結果を優先。解除時は slim 一覧へ即時復帰。
+        const baseLogs = (currentSearchQuery && Array.isArray(searchFullLogs) && !searchFailed)
+          ? searchFullLogs
+          : historyRows();
         // サジェスト用にキャッシュ（フィルター前の全ログ）
-        baseLogsCache = baseLogs;
+        baseLogsCache = historyRows();
 
         // 年セレクタを構築（データのある年を自動収集）
         const allYears = [...new Set(baseLogs.map(log => {
@@ -454,20 +518,21 @@
           });
         }
 
-        // 検索フィルター（voided 除外・parts/title/partsItems/memo）
+        // 検索フィルター（voided 除外・全文 haystack）
         myLogs = myLogs.filter(log => !log.voidedAt);
         if (currentSearchQuery) {
-          myLogs = myLogs.filter(log => {
-            let partsItemsText = '';
-            if (Array.isArray(log.partsItems)) {
-              partsItemsText = log.partsItems.map(function (p) {
-                if (!p) return '';
-                return String(p.name || p.partName || p.title || p.parts || '').trim();
-              }).filter(Boolean).join(' ');
-            }
-            const text = (log.parts || '') + ' ' + (log.title || '') + ' ' + partsItemsText + ' ' + (log.memo || '');
-            return fuzzyScore(currentSearchQuery, text) > 0;
-          });
+          if (searchFailed) {
+            // Keep prior list under failure notice; not 0 hits.
+          } else if (searchPending || !Array.isArray(searchFullLogs)) {
+            myLogs = [];
+          } else {
+            myLogs = myLogs.filter(log => {
+              const text = typeof ringHistoryKeywordHaystack_ === 'function'
+                ? ringHistoryKeywordHaystack_(log)
+                : ((log.parts || '') + ' ' + (log.title || '') + ' ' + (log.memo || ''));
+              return fuzzyScore(currentSearchQuery, text) > 0;
+            });
+          }
         }
 
         // 常に新しい順でソート
@@ -476,9 +541,14 @@
         // 検索中バナー更新
         const banner = document.getElementById('searchBanner');
         if (currentSearchQuery) {
-          banner.textContent = `🔍「${currentSearchQuery}」で検索中 ─ ${myLogs.length}件`;
+          banner.textContent = searchFailed
+            ? '検索できませんでした。再度お試しください。'
+            : (searchPending || !Array.isArray(searchFullLogs)
+              ? `🔍「${currentSearchQuery}」で検索中…`
+              : `🔍「${currentSearchQuery}」の検索結果 ─ ${myLogs.length}件`);
           banner.style.display = 'block';
         } else {
+          banner.textContent = '';
           banner.style.display = 'none';
         }
 
@@ -492,8 +562,11 @@
           ringClearBatchedList_(container);
           const msg = document.createElement('div');
           msg.className = 'empty-msg';
-          msg.textContent = historyFetchState === 'failed' ? '整備履歴を取得できませんでした。接続を確認して更新してください。'
-            : historyFetchState === 'loading' ? '整備履歴を読み込み中…'
+          msg.textContent = currentSearchQuery && searchFailed ? '検索できませんでした。再度お試しください。'
+            : currentSearchQuery && (searchPending || !Array.isArray(searchFullLogs)) ? '検索中…'
+            : historyFetchState === 'failed' && !currentSearchQuery ? '整備履歴を取得できませんでした。接続を確認して更新してください。'
+            : historyFetchState === 'loading' && !currentSearchQuery ? '整備履歴を読み込み中…'
+            : currentSearchQuery ? '条件に合う整備履歴がありません。'
             : baseLogs.length ? '条件に合う整備履歴がありません。' : 'まだ整備履歴がありません。';
           container.replaceChildren(msg);
           if (showOverlay !== false && typeof hideLoading === "function") hideLoading();

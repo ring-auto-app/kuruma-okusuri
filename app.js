@@ -688,7 +688,7 @@ function ringRequestContextIsCurrent_(ctx) {
 const RING_PREVIEW_PREFIX_ = 'ring_preview_v1:';
 // Display cache is session-scoped (no wall-clock display TTL). Delta checkpoint
 // reuse keeps its own window inside ring-vehicle-sync.js.
-const RING_PREVIEW_DISPLAY_VERSION_ = '20261209-v68r9-preview-fix6';
+const RING_PREVIEW_DISPLAY_VERSION_ = '20261210-v68r9-preview-prefetch-v2-acl1';
 const RING_PREVIEW_SESSION_MARK_ = 'ring_preview_display_session_v1';
 const RING_PREVIEW_DISPLAY_VERSION_KEY_ = 'ring_preview_display_version_v1';
 const RING_PREVIEW_REVOCATION_ = 'ring-preview-revoked';
@@ -752,6 +752,41 @@ function ringPreviewFence_(key) {
 function ringPreviewDenied_(error) {
     const code = String(error?.gasResponse?.error || error?.error || error?.message || error || '');
     return /^(AUTH(?:_|$)|SESSION_|USER_DIRECTORY_|STALE_SESSION|PREVIEW_EXPIRED|FLEET_SHOP_REQUIRED|VEHICLE_NOT_REGISTERED)|DENIED|FORBIDDEN/i.test(code);
+}
+/** Explicit view/ACL refusal (not ordinary network failure). */
+function ringPreviewAccessDenied_(error) {
+    const code = String(error?.gasResponse?.error || error?.error || error?.message || error || '');
+    return /(?:ACCESS|PERMISSION)_DENIED|FORBIDDEN|AUTH(?:_|$)|USER_DIRECTORY_/i.test(code);
+}
+/** Full-text haystack for keyword search (unclipped memo/works/parts). */
+function ringHistoryKeywordHaystack_(log) {
+    if (!log) return '';
+    const parts = [log.parts, log.title, log.memo, log.shopName, log.factoryType];
+    if (Array.isArray(log.works)) {
+        parts.push(log.works.map(function (w) {
+            if (!w) return '';
+            if (typeof w === 'string') return w;
+            return [w.name, w.title, w.note, w.detail, w.work, w.content].filter(Boolean).join(' ');
+        }).join(' '));
+    } else if (log.works != null) {
+        parts.push(String(log.works));
+    }
+    if (Array.isArray(log.partsItems)) {
+        parts.push(log.partsItems.map(function (p) {
+            if (!p) return '';
+            if (typeof p === 'string') return p;
+            return [p.name, p.partName, p.title, p.parts, p.note].filter(Boolean).join(' ');
+        }).join(' '));
+    }
+    return parts.filter(function (v) { return v != null && String(v) !== ''; }).join(' ');
+}
+function ringClearAuthorizedHistoryViewForVin_(vin, logId) {
+    const key = _normalize(vin);
+    const id = String(logId || '');
+    if (!key) return;
+    ringHistoryView_.forEach(function (row, rowId) {
+        if (_normalize(row.vin) === key && (!id || String(rowId) === id)) ringHistoryView_.delete(rowId);
+    });
 }
 function ringPreviewRoster_(key) {
     let stored;
@@ -896,7 +931,12 @@ async function ringPreviewRead_(ticket) {
             kind: entry.kind || ticket.kind
         };
         if (!ringPreviewValid_(lease,ticket.vin)) return null;
-        return {...lease,rows:ringPreviewFilterRows_(lease,entry.rows)};
+        let rows = ringPreviewFilterRows_(lease,entry.rows);
+        if (ticket.kind === 'shop-history' || ticket.kind === 'own-history') {
+            rows = ringHistoryListPreviewEligibleRows_(rows,getCurrentProfile());
+            if (!rows.length) return null;
+        }
+        return {...lease,rows};
     } catch (_) { return null; }
 }
 // Use only a timestamp on this data's authorization response, not session
@@ -932,40 +972,83 @@ function ringPreviewValid_(lease, vin) {
             ringPreviewVinAllowed_(lease.key,vin,lease.baseGen,lease.vehicleAcl !== false);
     } catch (_) { return false; }
 }
+function ringPreviewKeepRank_(kind) {
+    const k = String(kind || '');
+    // Priority display: vehicles / fleet calendar / list history / rental history.
+    // Detail logs and daily are on-demand and may be evicted first.
+    if (k === 'vehicles' || k === 'calendar') return 3;
+    if (k === 'rental-history' || /(?:^|-)history$/.test(k)) return 2;
+    if (k === 'daily' || /(?:^|-)log$/.test(k)) return 0;
+    return 1;
+}
 async function ringPreviewSave_(lease, rows) {
-    if (!lease || !Array.isArray(rows)) return;
+    if (!lease || !Array.isArray(rows)) return false;
     const {at,started,baseGen,key:k,ticket}=lease;
     try {
-        if (!ringPreviewValid_(lease,ticket.vin)) return;
+        if (!ringPreviewValid_(lease,ticket.vin)) return false;
         const filtered = ringPreviewFilterRows_(lease,rows);
         const payload = JSON.stringify([3,k.entry,started,at,baseGen,filtered]);
-        if (payload.length > 300000) return;
+        // Soft budget under typical 5MB sessionStorage quota. Never expire by wall-clock age.
+        if (payload.length > 450000) return false;
         const proof = await ringPreviewHash_(payload);
-        if (!ringPreviewValid_(lease,ticket.vin) || ringPreviewFilterRows_(lease,filtered).length !== filtered.length) return;
+        if (!ringPreviewValid_(lease,ticket.vin) || ringPreviewFilterRows_(lease,filtered).length !== filtered.length) return false;
         const parse = raw => { try { return JSON.parse(raw); } catch (_) { return null; } };
         const old = parse(sessionStorage.getItem(k.entry));
-        if (old?.started >= started) return;
-        // Size-based eviction only — do not drop display rows by wall-clock age.
-        const entries=Object.keys(sessionStorage).filter(key=>key.startsWith(RING_PREVIEW_PREFIX_) && !key.endsWith(':!'));
-        const retained = [];
-        for (const key of entries) {
-            if (key===k.entry) continue;
-            const raw=sessionStorage.getItem(key);
-            const time=parse(raw)?.at;
-            if (!Number.isSafeInteger(time)) sessionStorage.removeItem(key);
-            else retained.push({key,time,size:raw.length});
+        // A newer or equal write already landed — treat as successfully retained.
+        if (old?.started >= started) return true;
+        const softBudget = 4500000;
+        const writingKind = lease.kind || ticket.kind || '';
+        function collectPreviewEntries_() {
+            const entries=Object.keys(sessionStorage).filter(key=>key.startsWith(RING_PREVIEW_PREFIX_) && !key.endsWith(':!'));
+            const retained = [];
+            for (const key of entries) {
+                if (key===k.entry) continue;
+                const raw=sessionStorage.getItem(key);
+                const entry=parse(raw);
+                const time=entry?.at;
+                if (!Number.isSafeInteger(time)) sessionStorage.removeItem(key);
+                else retained.push({
+                    key, time, size:raw.length,
+                    kind:String(entry?.kind || ''),
+                    keep: ringPreviewKeepRank_(entry?.kind)
+                });
+            }
+            return retained;
         }
-        let used=payload.length;
-        retained.sort((a,b)=>b.time-a.time).forEach(item=>{
-            if ((used+=item.size)>950000) sessionStorage.removeItem(item.key);
-        });
-        sessionStorage.setItem(k.entry,JSON.stringify({
+        function evictToFit_(needed) {
+            const retained = collectPreviewEntries_();
+            let used = needed;
+            const writingRank = ringPreviewKeepRank_(writingKind);
+            // Never drop equal-or-higher priority priority-list shells to make room
+            // for lower-priority detail/daily when budget is tight.
+            retained.sort((a,b)=> (b.keep - a.keep) || (b.time - a.time)).forEach(item=>{
+                if ((used + item.size) <= softBudget) { used += item.size; return; }
+                if (item.keep > writingRank) { used += item.size; return; }
+                if (item.keep === writingRank && writingRank >= 2) { used += item.size; return; }
+                sessionStorage.removeItem(item.key);
+            });
+        }
+        evictToFit_(payload.length);
+        const record = JSON.stringify({
             version:3,at,started,baseGen,principal:k.roster,
-            kind:lease.kind || ticket.kind || '',
+            kind:writingKind,
             vehicleAcl:lease.vehicleAcl !== false,
             rows:filtered,proof
-        }));
-    } catch (_) { /* optional storage; never replace the live response */ }
+        });
+        try {
+            sessionStorage.setItem(k.entry, record);
+        } catch (_) {
+            // QuotaExceeded: drop only lower-priority previews, then retry once.
+            evictToFit_(Math.floor(softBudget * 0.5));
+            try { sessionStorage.setItem(k.entry, record); } catch (__) { return false; }
+        }
+        // Readable confirmation — do not mark callers complete on a silent miss.
+        try {
+            const verify = parse(sessionStorage.getItem(k.entry));
+            return !!(verify && verify.version === 3 && Array.isArray(verify.rows) &&
+                verify.proof === proof && verify.started === started);
+        } catch (_) { return false; }
+    } catch (_) { return false; }
 }
 function ringWatchPreview_(entry, rows, vin, change) {
     let active = true;
@@ -1047,6 +1130,11 @@ function ringVehiclePreviewRows_(rows, profile) {
             vehicleCategory,plateSuffix,createdAt,nextShaken};
     });
 }
+function ringClipPreviewText_(value, max) {
+    const text = String(value == null ? '' : value);
+    if (text.length <= max) return text;
+    return text.slice(0, max);
+}
 function ringOwnShopPreviewLogs_(rows, profile) {
     const shopId = String(profile?.shopId || '').trim();
     if (!shopId) return [];
@@ -1055,6 +1143,49 @@ function ringOwnShopPreviewLogs_(rows, profile) {
             createdAt,updatedAt,visibility,documentType,works,partsItems,legalInspectionDue,nextShaken} = row;
         return {log_id,vin,date,mileage,title,shopId,shopName,shopType,factoryType,parts,memo,
             createdAt,updatedAt,visibility,documentType,works,partsItems,legalInspectionDue,nextShaken};
+    });
+}
+// The live list can display every row authorized by the current response.
+function ringHistoryListSlimRows_(rows) {
+    return (rows || []).filter(Boolean).map(row=>{
+        const slim = {
+            log_id: row.log_id,
+            vin: row.vin,
+            date: row.date,
+            mileage: row.mileage,
+            title: row.title,
+            shopId: row.shopId,
+            shopName: row.shopName,
+            shopType: row.shopType,
+            factoryType: row.factoryType,
+            // Keep searchable text, but bound size for sessionStorage budget.
+            parts: ringClipPreviewText_(row.parts, 400),
+            memo: ringClipPreviewText_(row.memo, 400),
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+            visibility: row.visibility,
+            documentType: row.documentType,
+            lock_at: row.lock_at,
+            legalInspectionDue: row.legalInspectionDue,
+            nextShaken: row.nextShaken
+        };
+        if (row.historyPublicConfirmed === true) slim.historyPublicConfirmed = true;
+        if (row.staffId != null && String(row.staffId) !== '') slim.staffId = row.staffId;
+        return slim;
+    });
+}
+// Cached lists only include the actor's history and confirmed public shop records.
+function ringHistoryListPreviewEligibleRows_(rows,profile) {
+    if (!profile?.userId) return [];
+    const shopId = String(profile.shopId || '').trim();
+    const userId = String(profile.userId);
+    return rows.filter(row=>{
+        if (!row) return false;
+        const rowShopId = String(row.shopId || '').trim();
+        if (shopId && rowShopId === shopId) return true;
+        if (!shopId && !rowShopId && row.shopType === 'user' && row.staffId === userId) return true;
+        // Older cache rows can carry a defaulted label without server confirmation.
+        return !!rowShopId && row.historyPublicConfirmed === true && row.visibility === 'public';
     });
 }
 function ringOwnMaintenancePreviewLogs_(rows,profile) {
@@ -1656,8 +1787,24 @@ function ringBootAuthForMode(expectedMode) {
     var result = ringBootAuthOptimistic(expectedMode);
     if (!result.ok) {
         result.redirect = ringGetLoginUrlForMode(expectedMode);
+    } else {
+        // Home (and later pages) paint first; warm resumes after navigation.
+        ringScheduleWarmDisplayCaches_();
     }
     return result;
+}
+
+/** Resume priority warm on any authenticated page (history, vehicles, settings, …). */
+function ringMaybeResumeWarmDisplayCaches_() {
+    try {
+        const profile = typeof getCurrentProfile === 'function' ? getCurrentProfile() : null;
+        const token = typeof ringResolveActiveAuthToken === 'function'
+            ? ringResolveActiveAuthToken()
+            : (localStorage.getItem('ring_auth_token') || '');
+        if (!profile?.userId || !token) return;
+        if (ringIsDemoSession_({ token: token, profile: profile })) return;
+        ringScheduleWarmDisplayCaches_();
+    } catch (_) { /* optional warm */ }
 }
 
 /**
@@ -3132,6 +3279,7 @@ function mapGasMaintenanceLogToLocal(row) {
         parts: String(row.parts || ""),
         memo: String(row.memo || ""),
         visibility: String(row.visibility || "public"),
+        historyPublicConfirmed: row.visibility === "public",
         visibilityRevision: Number.isSafeInteger(row.visibilityRevision) && row.visibilityRevision >= 0 ? row.visibilityRevision : null,
         ownerPeriodId: String(row.ownerPeriodId || ""),
         historyVisibilityEditable: !!row.historyVisibilityEditable,
@@ -3895,14 +4043,20 @@ async function syncMaintenanceHistoryForVin(vin, options) {
         if (!fetched.ok) {
             // Keep the original transport/auth error so callers can retain a
             // still-valid preview on network failure, and revoke only on denial.
-            if (ringPreviewDenied_(fetched.gasError || fetched.error)) void ringPreviewRevoke_(preview, true);
+            const err = fetched.gasError || fetched.error;
+            const accessDenied = ringPreviewAccessDenied_(err);
+            if (ringPreviewDenied_(err)) await ringPreviewRevoke_(preview, true);
+            // Explicit ACL/auth refusal: drop in-document rows so list fallbacks cannot repaint.
+            // Ordinary network failures leave ringHistoryView_ / prior display intact.
+            if (accessDenied) ringClearAuthorizedHistoryViewForVin_(key, id);
             return {
                 ok: false,
                 logs: [],
                 signature: '0::0',
                 error: fetched.error,
                 gasError: fetched.gasError,
-                empty: false
+                empty: false,
+                denied: !!accessDenied
             };
         }
         if (!await ringPreviewReplyCurrent_(preview))
@@ -3921,27 +4075,32 @@ async function syncMaintenanceHistoryForVin(vin, options) {
             return _normalize(row.vin) === key && (!id || String(row.log_id) === id);
         });
         logs.forEach(function (row) { ringHistoryView_.set(row.log_id, row); });
+        let previewSaved = false;
         if (id && !logs.length) void ringPreviewRevoke_(preview);
         else {
-            const own=ringOwnMaintenancePreviewLogs_(logs,getCurrentProfile());
-            // Only persist eligible own/own-shop rows. Never write an empty
-            // display entry that later paints as "no records" before refresh.
-            if (own.length) await ringPreviewSave_(lease,own);
-            else if (!id && !logs.length) {
+            const profile = getCurrentProfile();
+            // List sync stores slim rows; detail (logId) keeps fuller display rows.
+            const previewRows = id
+                ? ringOwnMaintenancePreviewLogs_(logs, profile)
+                : ringHistoryListSlimRows_(ringHistoryListPreviewEligibleRows_(logs, profile));
+            if (previewRows.length) previewSaved = await ringPreviewSave_(lease, previewRows);
+            else if (!id) {
+                // A new authorized list can contain no rows eligible for preview.
                 try {
-                    const k = await preview.key;
-                    if (k) sessionStorage.removeItem(k.entry);
+                    sessionStorage.removeItem(lease.key.entry);
+                    previewSaved = true;
                 } catch (_) { /* optional storage */ }
             }
             if (!ringRequestContextIsCurrent_(context) || ringHistoryReads_.get(key) !== request ||
-                !ringPreviewValid_(lease,key)) return {ok:false,error:'STALE_SESSION',logs:[],empty:false};
+                !ringPreviewValid_(lease,key)) return {ok:false,error:'STALE_SESSION',logs:[],empty:false,previewSaved:false};
         }
         return {
             ok: true,
             lease,
             logs: logs,
             signature: ringMaintenanceLogsSignature_(logs),
-            empty: !logs.length
+            empty: !logs.length,
+            previewSaved: !!previewSaved || (!id && !logs.length)
         };
     })();
 
@@ -7818,7 +7977,8 @@ async function syncVehiclesFromServer(options) {
         if (!current())
             return result(false,currentFailure());
         const visible = lease ? ringPreviewFilterRows_(lease,authorized) : authorized;
-        void ringPreviewSave_(lease,ringVehiclePreviewRows_(visible,profile));
+        const previewSaved = !!(await ringPreviewSave_(lease,ringVehiclePreviewRows_(visible,profile)));
+        if (!current()) return result(false,currentFailure());
         const merged = mergeVehiclesLocalAndServer(ringStoredVehicles_(), visible, {
             profile: profile,
             userId: profile && profile.userId ? String(profile.userId) : '',
@@ -7835,8 +7995,19 @@ async function syncVehiclesFromServer(options) {
                 await ringReconcileVehicleRetryQueueAfterGetVehicles_(profile);
             }
         } catch (eRec) { /* ignore */ }
+        // Empty authorized list needs no preview shell; non-empty warm waits on previewSaved.
         return current()
-            ? (options?.returnStatus ? {ok:true, vehicles:loadVehicles(), authorizedVehicles:visible, lease, readSerial:readSerial} : loadVehicles()) : result(false,currentFailure());
+            ? (options?.returnStatus
+                ? {
+                    ok: true,
+                    vehicles: loadVehicles(),
+                    authorizedVehicles: visible,
+                    lease,
+                    readSerial: readSerial,
+                    previewSaved: !!previewSaved || !visible.length
+                }
+                : loadVehicles())
+            : result(false,currentFailure());
     } catch (e) {
         const error = String(e && e.message || e);
         if (error !== 'STALE_SESSION' && ringPreviewDenied_(e)) void ringPreviewRevoke_(preview,true);
@@ -7926,6 +8097,373 @@ async function ringSyncVehiclesForList_() {
         finally { if (ringVehicleListPending_ === entry) ringVehicleListPending_ = null; }
     })();
     return entry.job;
+}
+
+// Priority display warm (P0 vehicles → P1 calendar → P2 slim history).
+// No wall-clock TTL / no VIN count cap. Progress is session-scoped so navigation resumes.
+const RING_WARM_PROGRESS_PREFIX_ = 'ring_warm_display_v1:';
+const RING_WARM_SETTINGS_PREFIX_ = 'ring_warm_settings_v1:';
+const RING_WARM_CONCURRENCY_ = 2;
+var ringWarmDisplayJob_ = null;
+var ringWarmDisplayContext_ = null;
+var ringWarmScheduleTimer_ = 0;
+
+function ringWarmEmptyProgress_() {
+    return {
+        version: RING_PREVIEW_DISPLAY_VERSION_,
+        phase: 'p0',
+        vehicles: false,
+        fleet: false,
+        vinFingerprint: '',
+        vins: Object.create(null),
+        done: false
+    };
+}
+
+function ringWarmProgressStorageKey_() {
+    const context = ringCaptureRequestContext_();
+    const profile = getCurrentProfile();
+    if (!context?.token || !profile?.userId || ringIsDemoSession_({token:context.token, profile})) return '';
+    return RING_WARM_PROGRESS_PREFIX_ + encodeURIComponent(String(context.scope || ''));
+}
+
+function ringWarmSettingsStorageKey_() {
+    const context = ringCaptureRequestContext_();
+    const profile = getCurrentProfile();
+    if (!context?.token || !profile?.userId || ringIsDemoSession_({token:context.token, profile})) return '';
+    return RING_WARM_SETTINGS_PREFIX_ + encodeURIComponent(String(context.scope || ''));
+}
+
+function ringReadWarmProgress_() {
+    const key = ringWarmProgressStorageKey_();
+    if (!key) return null;
+    try {
+        const raw = JSON.parse(sessionStorage.getItem(key) || 'null');
+        if (!raw || raw.version !== RING_PREVIEW_DISPLAY_VERSION_) return ringWarmEmptyProgress_();
+        if (!raw.vins || typeof raw.vins !== 'object') raw.vins = Object.create(null);
+        return Object.assign(ringWarmEmptyProgress_(), raw, { vins: raw.vins });
+    } catch (_) {
+        return ringWarmEmptyProgress_();
+    }
+}
+
+function ringWriteWarmProgress_(progress) {
+    const key = ringWarmProgressStorageKey_();
+    if (!key || !progress) return;
+    try {
+        sessionStorage.setItem(key, JSON.stringify(progress));
+    } catch (_) { /* optional storage */ }
+}
+
+function ringReadWarmSettings_() {
+    const key = ringWarmSettingsStorageKey_();
+    if (!key) return null;
+    try { return JSON.parse(sessionStorage.getItem(key) || 'null'); } catch (_) { return null; }
+}
+
+function ringWriteWarmSettings_(patch) {
+    const key = ringWarmSettingsStorageKey_();
+    if (!key || !patch) return;
+    try {
+        const prev = ringReadWarmSettings_() || {};
+        sessionStorage.setItem(key, JSON.stringify(Object.assign({}, prev, patch, {
+            version: RING_PREVIEW_DISPLAY_VERSION_,
+            at: Date.now()
+        })));
+    } catch (_) { /* optional storage */ }
+}
+
+function ringWarmNextMonth_(year, month) {
+    return month >= 12 ? { y: year + 1, m: 1 } : { y: year, m: month + 1 };
+}
+
+function ringWarmCurrentMonth_() {
+    const iso = ringTodayIsoJst_();
+    const parts = String(iso || '').split('-');
+    const year = Number(parts[0]);
+    const month = Number(parts[1]);
+    if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+        const now = new Date();
+        return { y: now.getFullYear(), m: now.getMonth() + 1 };
+    }
+    return { y: year, m: month };
+}
+
+async function ringWarmRunPool_(tasks, limit) {
+    const queue = tasks.filter(Boolean);
+    if (!queue.length) return;
+    const width = Math.max(1, Math.min(limit || RING_WARM_CONCURRENCY_, queue.length));
+    let index = 0;
+    async function worker() {
+        while (index < queue.length) {
+            const task = queue[index++];
+            try { await task(); } catch (_) { /* keep warming other domains */ }
+        }
+    }
+    await Promise.all(Array.from({ length: width }, () => worker()));
+}
+
+/** All authorized VINs. Managed first, then fleet. No count cap. */
+function ringWarmPickVins_(vehicles, profile) {
+    const managed = [];
+    const fleet = [];
+    const seen = new Set();
+    (vehicles || []).forEach(function (row) {
+        const vin = _normalize(row && row.vin);
+        if (!vin || seen.has(vin)) return;
+        if (!ringServerVehicleRowMatchesProfile_(row, profile)) return;
+        seen.add(vin);
+        if (ringIsFleetVehicleCategory_(row.vehicleCategory)) fleet.push(vin);
+        else managed.push(vin);
+    });
+    return managed.concat(fleet);
+}
+
+function ringWarmVinFingerprint_(vins) {
+    return (vins || []).slice().sort().join(',');
+}
+
+function ringWarmFleetVinSet_(vehicles, profile) {
+    const set = new Set();
+    (vehicles || []).forEach(function (row) {
+        if (!ringServerVehicleRowMatchesProfile_(row, profile)) return;
+        if (!ringIsFleetVehicleCategory_(row.vehicleCategory)) return;
+        const vin = _normalize(row.vin);
+        if (vin) set.add(vin);
+    });
+    return set;
+}
+
+async function ringWarmStaffList_() {
+    const profile = getCurrentProfile();
+    const shopId = String(profile?.shopId || '').trim();
+    if (!shopId) return false;
+    const key = 'nappy_staff_' + shopId;
+    try {
+        const json = await sendToGAS_Safe('get_staff', { shopId: shopId }, { silentToast: true });
+        if (!json || json.success !== true || !Array.isArray(json.staffList)) return false;
+        const local = safeJsonParse(localStorage.getItem(key), []);
+        const gasIds = new Set(json.staffList.map(function (s) { return s && s.loginId; }));
+        const merged = json.staffList.concat((local || []).filter(function (s) {
+            return s && s.loginId && !gasIds.has(s.loginId);
+        }));
+        localStorage.setItem(key, JSON.stringify(merged));
+        ringWriteWarmSettings_({
+            staff: {
+                shopId: shopId,
+                count: merged.length,
+                roles: merged.map(function (s) {
+                    return {
+                        loginId: s.loginId,
+                        role: s.role,
+                        canEditManagedVehicles: s.canEditManagedVehicles
+                    };
+                })
+            }
+        });
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+async function ringWarmUserPrefs_() {
+    const profile = getCurrentProfile();
+    if (!profile || !ringIsUserAccountProfile(profile)) return false;
+    try {
+        const json = await sendToGAS_Safe('owner_get_user_prefs', {}, { silentToast: true });
+        if (!json || json.success !== true) return false;
+        ringWriteWarmSettings_({
+            prefs: {
+                defaultHistoryVisibility: json.defaultHistoryVisibility || 'public',
+                raw: json
+            }
+        });
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+async function ringWarmSharedVehicles_() {
+    const profile = getCurrentProfile();
+    if (!profile || !ringIsUserAccountProfile(profile)) return false;
+    try {
+        const json = await sendToGAS_Safe('owner_list_shared_vehicles', {}, { silentToast: true });
+        if (!json || json.success !== true) return false;
+        ringWriteWarmSettings_({
+            shared: { vins: Array.isArray(json.vins) ? json.vins.slice() : [] }
+        });
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+function ringWarmCaptureProfileSettings_(profile) {
+    if (!profile) return false;
+    ringWriteWarmSettings_({
+        profile: {
+            userId: profile.userId || '',
+            loginId: profile.loginId || '',
+            userName: profile.userName || '',
+            shopId: profile.shopId || '',
+            shopName: profile.shopName || '',
+            shopType: profile.shopType || '',
+            staffId: profile.staffId || '',
+            staffName: profile.staffName || '',
+            displayName: profile.displayName || '',
+            role: profile.role || '',
+            canEditManagedVehicles: profile.canEditManagedVehicles
+        }
+    });
+    return true;
+}
+
+/**
+ * Background warm for authenticated sessions. Does not block home paint.
+ * P0: vehicle lists → P1: fleet calendar → P2: slim maintenance history (concurrency 2).
+ * Settings / staff / daily / shop-edit are not required warm phases (on-demand OK).
+ * Resumes across same-tab navigations via session progress markers.
+ */
+async function ringWarmDisplayCaches_() {
+    const context = ringCaptureRequestContext_();
+    const profile = getCurrentProfile();
+    if (!context?.token || !profile?.userId) return null;
+    if (ringIsDemoSession_({ token: context.token, profile: profile })) return null;
+    if (ringWarmDisplayJob_ && ringWarmDisplayContext_ &&
+        ringRequestContextIsCurrent_(ringWarmDisplayContext_)) {
+        return ringWarmDisplayJob_;
+    }
+    const progress = ringReadWarmProgress_();
+    if (!progress) return null;
+
+    ringWarmDisplayContext_ = context;
+    const job = (async function () {
+        function stillCurrent() {
+            return ringRequestContextIsCurrent_(context) &&
+                ringWarmProgressStorageKey_() !== '';
+        }
+        if (!stillCurrent()) return;
+
+        // —— P0: vehicle lists (マイカー / 管理 / レンタカー / 代車 / 社用) ——
+        progress.phase = 'p0';
+        ringWriteWarmProgress_(progress);
+        if (!progress.vehicles) {
+            const vehicles = await ringSyncVehiclesForList_().catch(function () { return null; });
+            if (!stillCurrent()) return;
+            if (vehicles && vehicles.ok && (vehicles.previewSaved ||
+                !(vehicles.authorizedVehicles && vehicles.authorizedVehicles.length))) {
+                progress.vehicles = true;
+                ringWriteWarmProgress_(progress);
+            } else {
+                // Keep prior display; do not treat failure as empty completion.
+                return;
+            }
+        }
+
+        // —— P1: fleet calendar (current + next month; rental/loaner fast path) ——
+        progress.phase = 'p1';
+        ringWriteWarmProgress_(progress);
+        if (profile.shopId && !progress.fleet && typeof syncFleetBookingsFromServer === 'function') {
+            const month = ringWarmCurrentMonth_();
+            const next = ringWarmNextMonth_(month.y, month.m);
+            const fleet = await syncFleetBookingsFromServer(month.y, month.m, true, next)
+                .catch(function () { return null; });
+            if (!stillCurrent()) return;
+            if (fleet && fleet.ok) {
+                progress.fleet = true;
+                ringWriteWarmProgress_(progress);
+            }
+            // Calendar failure leaves fleet open for resume; still proceed to history.
+        } else if (!profile.shopId) {
+            progress.fleet = true;
+            ringWriteWarmProgress_(progress);
+        }
+
+        // —— P2: slim maintenance history per authorized VIN (no count cap) ——
+        progress.phase = 'p2';
+        ringWriteWarmProgress_(progress);
+
+        const authorized = (typeof loadVehicles === 'function' ? loadVehicles() : [])
+            .filter(function (row) { return ringServerVehicleRowMatchesProfile_(row, profile); });
+        const vins = ringWarmPickVins_(authorized, profile);
+        const fingerprint = ringWarmVinFingerprint_(vins);
+        if (progress.vinFingerprint && progress.vinFingerprint !== fingerprint) {
+            progress.done = false;
+        }
+        progress.vinFingerprint = fingerprint;
+        ringWriteWarmProgress_(progress);
+        if (progress.done) return;
+
+        const fleetVins = ringWarmFleetVinSet_(authorized, profile);
+        const vinTasks = vins.map(function (vin) {
+            return async function () {
+                if (!stillCurrent()) return;
+                const mark = progress.vins[vin] || (progress.vins[vin] = {});
+                const needsRental = fleetVins.has(vin);
+                if (!mark.history && typeof syncMaintenanceHistoryForVin === 'function') {
+                    const hist = await syncMaintenanceHistoryForVin(vin)
+                        .catch(function (error) { return { ok: false, error: error }; });
+                    if (!stillCurrent()) return;
+                    // Complete only when slim list is saved + readable, or ACL-denied, or authorized empty.
+                    if (hist && hist.ok && (hist.previewSaved || hist.empty)) {
+                        mark.history = true;
+                        ringWriteWarmProgress_(progress);
+                    } else if (ringPreviewDenied_(hist && (hist.gasError || hist.error))) {
+                        mark.history = true;
+                        ringWriteWarmProgress_(progress);
+                    }
+                }
+                if (!stillCurrent()) return;
+                // Optional rental history for fleet VINs (keep rental fast path; not blocking done).
+                if (needsRental && !mark.rental && typeof syncFleetBookingsForVinHistory_ === 'function') {
+                    const rental = await syncFleetBookingsForVinHistory_(vin, true)
+                        .catch(function () { return { ok: false }; });
+                    if (!stillCurrent()) return;
+                    if (rental && rental.ok) {
+                        mark.rental = true;
+                        ringWriteWarmProgress_(progress);
+                    } else if (ringPreviewDenied_(rental && rental.error)) {
+                        mark.rental = true;
+                        ringWriteWarmProgress_(progress);
+                    }
+                } else if (!needsRental) {
+                    mark.rental = true;
+                }
+            };
+        });
+        await ringWarmRunPool_(vinTasks, RING_WARM_CONCURRENCY_);
+        if (!stillCurrent()) return;
+
+        const pendingVin = vins.some(function (vin) {
+            const mark = progress.vins[vin] || {};
+            return !mark.history || (fleetVins.has(vin) && !mark.rental);
+        });
+        if (!pendingVin && progress.vehicles && (progress.fleet || !profile.shopId)) {
+            progress.done = true;
+            progress.phase = 'done';
+            ringWriteWarmProgress_(progress);
+        }
+    })();
+
+    ringWarmDisplayJob_ = job;
+    job.finally(function () {
+        if (ringWarmDisplayJob_ === job) {
+            ringWarmDisplayJob_ = null;
+            ringWarmDisplayContext_ = null;
+        }
+    });
+    return job;
+}
+
+function ringScheduleWarmDisplayCaches_() {
+    if (ringWarmScheduleTimer_) return;
+    ringWarmScheduleTimer_ = 1;
+    ringDeferAfterPaint_(function () {
+        ringWarmScheduleTimer_ = 0;
+        void ringWarmDisplayCaches_();
+    });
 }
 
 /**
@@ -13875,6 +14413,22 @@ window.ringVehicleOwnerHasPendingVehicleQueue_ = ringVehicleOwnerHasPendingVehic
 window.ringAbandonRetryQueueForVehicleOwner_ = ringAbandonRetryQueueForVehicleOwner_;
 window.ringTryRemoveLocalVehicleAfterDeleteNotFound_ = ringTryRemoveLocalVehicleAfterDeleteNotFound_;
 window.syncMaintenanceHistoryForVin = syncMaintenanceHistoryForVin;
+window.ringPreviewDenied_ = ringPreviewDenied_;
+window.ringPreviewAccessDenied_ = ringPreviewAccessDenied_;
+window.ringHistoryKeywordHaystack_ = ringHistoryKeywordHaystack_;
+window.ringHistoryListSlimRows_ = ringHistoryListSlimRows_;
+window.ringClearAuthorizedHistoryViewForVin_ = ringClearAuthorizedHistoryViewForVin_;
+window.ringWarmDisplayCaches_ = ringWarmDisplayCaches_;
+window.ringScheduleWarmDisplayCaches_ = ringScheduleWarmDisplayCaches_;
+window.ringMaybeResumeWarmDisplayCaches_ = ringMaybeResumeWarmDisplayCaches_;
+if (typeof document !== 'undefined') {
+    document.addEventListener('DOMContentLoaded', function () {
+        ringMaybeResumeWarmDisplayCaches_();
+    });
+}
+window.ringReadWarmSettings_ = ringReadWarmSettings_;
+window.ringWriteWarmSettings_ = ringWriteWarmSettings_;
+window.ringReadWarmProgress_ = ringReadWarmProgress_;
 window.ringDetailFindAuthorizedLog_ = ringDetailFindAuthorizedLog_;
 window.ringDetailBeginAuthorizedView_ = ringDetailBeginAuthorizedView_;
 window.ringDetailClearView_ = ringDetailClearView_;

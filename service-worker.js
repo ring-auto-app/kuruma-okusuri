@@ -1,4 +1,4 @@
-const CACHE_NAME = "car-nappy-v68r9-preview-fix6";
+const CACHE_NAME = "car-nappy-v68r9-preview-prefetch-v2-acl1";
 const OFFLINE_URL = "./offline.html";
 
 const PRECACHE_URLS = [
@@ -89,138 +89,142 @@ const PRECACHE_URLS = [
   "./vin-search.js",
   "./account_withdraw.html",
   "./user_detail.htm",
-  "./common.css?v=20261209-v68r9-preview-fix6",
-  "./app.js?v=20261209-v68r9-preview-fix6",
-  "./owner-platform.js?v=20261209-v68r9-preview-fix6",
-  "./vendor/qr/qrcode.js?v=20261209-v68r9-preview-fix6",
-  "./owner-platform-ui.js?v=20261209-v68r9-preview-fix6",
-  "./gemini-ocr.js?v=20261209-v68r9-preview-fix6",
-  "./staff_admin.js?v=20261209-v68r9-preview-fix6",
-  "./vin-search.js?v=20261209-v68r9-preview-fix6",
-  "./fleet-check-sheet.css?v=20261209-v68r9-preview-fix6",
-  "./fleet-check-sheet.js?v=20261209-v68r9-preview-fix6",
-  "./fleet-check-sheet-pdf.js?v=20261209-v68r9-preview-fix6",
-  "./rental-fleet.css?v=20261209-v68r9-preview-fix6",
-  "./rental-fleet.v61.js?v=20261209-v68r9-preview-fix6",
-  "./theme.js?v=20261209-v68r9-preview-fix6",
-  "./ring-vehicle-sync.js?v=20261209-v68r9-preview-fix6"
+  "./common.css?v=20261210-v68r9-preview-prefetch-v2-acl1",
+  "./app.js?v=20261210-v68r9-preview-prefetch-v2-acl1",
+  "./owner-platform.js?v=20261210-v68r9-preview-prefetch-v2-acl1",
+  "./vendor/qr/qrcode.js?v=20261210-v68r9-preview-prefetch-v2-acl1",
+  "./owner-platform-ui.js?v=20261210-v68r9-preview-prefetch-v2-acl1",
+  "./gemini-ocr.js?v=20261210-v68r9-preview-prefetch-v2-acl1",
+  "./staff_admin.js?v=20261210-v68r9-preview-prefetch-v2-acl1",
+  "./vin-search.js?v=20261210-v68r9-preview-prefetch-v2-acl1",
+  "./fleet-check-sheet.css?v=20261210-v68r9-preview-prefetch-v2-acl1",
+  "./fleet-check-sheet.js?v=20261210-v68r9-preview-prefetch-v2-acl1",
+  "./fleet-check-sheet-pdf.js?v=20261210-v68r9-preview-prefetch-v2-acl1",
+  "./rental-fleet.css?v=20261210-v68r9-preview-prefetch-v2-acl1",
+  "./rental-fleet.v61.js?v=20261210-v68r9-preview-prefetch-v2-acl1",
+  "./theme.js?v=20261210-v68r9-preview-prefetch-v2-acl1",
+  "./ring-vehicle-sync.js?v=20261210-v68r9-preview-prefetch-v2-acl1"
 ];
 
 // Hash the exact response bytes. The release manifest admits only the approved LF/CRLF byte sequences.
 // Changing these files requires new hashes AND a new CACHE_NAME.
 // Both bare URLs (already-open pages) and versioned URLs must contain the same release bytes.
 const RELEASE_SHA256 = {
+  "./account_withdraw.html": [
+    "73794679d589184c3608bb4327df8464324ac9716afe8a65781bd0eeff3c5809",
+    "057b1f1195283d09976fe89be2da8fa087fb08ce5d2c59c31bd139158b33d9e1"
+  ],
   "./admin_dashboard.html": [
-    "f1beca00fa859fa80460286548c6a2efde2be4060daec84d17aed2aefb66e6a0",
-    "14351788ea0e097f56de7bd1c4ea25b8bd72833d09abd0f27dd717889d63c868"
+    "2aaeddef9c072e8b2e98e393683cffe2ae9da268a73031ea4cd8f9c7ef022e8e",
+    "b3dc21a75988eddf61d55c9935768abea78a2346b47004a17c1935d09769808c"
   ],
   "./app.js": [
-    "c5c190c3e62438af20c8acd4db900dbd13e2cd740b45bd414641ba93f24065b3",
-    "03eeeb7843d6316584fcbf23fcd107ea18f7e930b7edafa534286d7bb320a19b"
+    "968986f3e58c67248c0553043248b8632841bd35a4cb7222d9745546d22d7279",
+    "859d3d696e07d97f3cd6a8905de074c8906b6a3ddc781a1f3b3c647bbe6a4679"
   ],
   "./biz_register.html": [
-    "9fb241cf3df792a4776375177c345f9bba2534dfc2b2f60e35e95399cfc832df",
-    "dc810e594baee5eed7ae10723f56213d79510ecbfef4bcac028b886ee9fbd51e"
+    "65d4fad19775a4723c5aec8f565fbcea8dcb408a1e1300c625b00126e8f40d60",
+    "49cd70c903aedbc7e740db23b01d4c2e0bc50bbc7329faf6707f6fded43c6c73"
   ],
   "./car_add.html": [
-    "425d0e7ca5c6b6d82459cc7b65a719a90bd9971b939f7302389d35dca2843518",
-    "942c8d4a2b2ccb572c86577e2e1593b6c5c68b6ba01a896dc5d93f556ef806b1"
+    "76dd5cd1800adafa62065b68fd3291e4213548cac5c14e4b4da067d6fb6a1f47",
+    "5bbd04c97ce12cb1298e5140f6e46d76045d32da575765502583cdbc7bcfebd5"
   ],
   "./car-add-date.js": [
     "4458b2a5c43b9e5738b06441e53bdc187ad1cc4a666709fc98e980193dac8257",
     "75a157f6b047cdcf356d5381aa9eb56a64b7cae63d095b37f4c4a061e19db1af"
   ],
   "./change_password.html": [
-    "840cb0fce2544833f82d724826a251b230cbfe87c2076b646fadfb0d357e575d",
-    "dbc3451f8749d0d5f14942a7c1105bf4a65ad8b2b619597501dcdc05fb2b05ae"
+    "f7bccf555cd3db6a74a311a72373871e00e8dbb86c6c97fcdae7fedf31a609e5",
+    "51bc6e7b5e60d6b5dcaba7ca4d145545c79a8d74d24b391124d68ae935e30b52"
   ],
   "./common.css": [
     "5e69cb40f769b5304ca740f17297eec2f1a411728201f772ebde1cfb19a77cfa",
     "999a85b571f8d2231945f91f695d2ad7a650ce22760d4a20eeb532fd707fa01b"
   ],
   "./contact.html": [
-    "38e028484183d9a095d981bc41795c1e434fca89e2a1beabc0de7ad3984ea50b",
-    "60b4b51ac9f8934d212b7d739cb6e4ca81e9d77b8632420fce05ac004be72040"
+    "ff1ca20a8388113331ed3fdfa23ce2a3bd9e8a630e343f82b61ad81299650d8f",
+    "9d1c3235eaba96f5cec3adb5d630a9c889a0d9933d778ec4fb9c985c0050ca4a"
   ],
   "./daily_history.html": [
-    "73977ebe6cc0f4feabeff833d16c77cd113b296119a223c21f2ed55c185a5dad",
-    "e5fc0cf21d04e5968b8510005e356bba55d4024e9a991551779a6d8f8a9bec52"
+    "be27a81c899229a6973c700d5715bcefe61d1a95590fe22d2bc246afb3bfe4a3",
+    "cec79ef5f2d4e7d06d4f367f28ea25ece44f24fcee62af46949d1411e6e47479"
   ],
   "./daily_history_detail.html": [
-    "feee4c894bc93b33e716316d5635f425cc5059a34b027d52e82832512a758ac2",
-    "8f4e1f1160879eae627aa3ef1bddc815a4004473af7c349bc6558f97cb7fcb6e"
+    "d9e2015ea219c9fdb43b209f56c1f0336605a4115f45f2fde73ee09b692c680c",
+    "fcec1b2bbf9d6693aad0de71192bbcedae80bd2b11f4d9a99bdc5ab2b6b496b1"
   ],
   "./dealer_admin.html": [
-    "f67dc19da47484281f206c851b705c79c7dd2a4ac807f4e6c80941ad67247275",
-    "6ed7fd2039224bd9fe41d4a080e0a591ecbe09d18b1bdaa74e48213eb946bb77"
+    "2f3f2b83378a53df64de75ff952ef2af3c331759d7d8fef96981b320b72bc533",
+    "cbbc06467fa054e33b26ed45105708bb470eeed2b7e7b9704ad67910e5652d47"
   ],
   "./dealer_home.html": [
-    "1976b6baab1747d3f4053ab5bb609fc2e708b15c865f2307c844d1ff960fc19e",
-    "7ed977794e6fab8564d8edb3c7840e2454f00d5c1d9ce08e62474e7e9d383af1"
+    "663836fbc59a790c3f4090dcee932e9d8c3496c272e230b89fd141237b06aa58",
+    "88cccc84fbc03095789aed003a062d343d59cccd0cab289387b69b84e4f5c5c3"
   ],
   "./dealer_info.html": [
     "c1aea158536f2d06d06e71047d6e0b12656fa5c6fbddbcba3aa84f9e44a67cfa",
     "8f73ad0a61afa42aa4b0c62953ca5ce88dd4f208c3f40c305cdbbf5af2227036"
   ],
   "./dealer_input.html": [
-    "d474b9b28c7f368dfe84d35c70e5c7039eed425d8e3adf681bb0d86fb59dc014",
-    "e3ef55e0df72ff83947588bd3ea7f416514d1e029bb4100faefdf0b41a633b6a"
+    "4b26e17ee7584514ebe1dbffbaed90b1de6ac0c77ed6b6fdfa14fe5680ccff1a",
+    "7dcd6b1987ab8da71700c8fd00c04e7addf58f711c153bd8c3122bf9231c7243"
   ],
   "./demo_preview.html": [
-    "b73240435ea02270841dd7a6916e5822298fe44aae4cb4fa7d976ca18f567a67",
-    "6f1ea7dcd348a13a9b768f82f33b5f8a3bdb05a702c6d1d08f617d0ef9a55d27"
+    "e94c1fd12008451f5f078974e82791f0a6dee608fcb3a4d0adce2150b08c86a8",
+    "dbdde9f74f10f3b2a914de262d22d3ca5f3dcbba10cb247b504c01041875ca5f"
   ],
   "./detail.html": [
-    "767973246f44321d922bb12d1f16005095810c0f97e67b1d30c00b4a19a4f7a1",
-    "19e44eb89ebb63606a0e3c7d3201651b85ddf55ec99835bcd927facf25860fbf"
+    "1359f58c609ee5f31941e4238bcc33290241eb79186df26c76ead8075f79050b",
+    "1cd020e5e838daa7ec3b941e2d3774b58b2e3a0a5923ceb121291b9491fdd4e7"
   ],
   "./factory_admin.html": [
-    "4358371c98d357991c64d6f9705c74bbd522519be401e6e7d17e701f061dd643",
-    "cf59a2c9a6e76c315ac6df44c146530104a9b5bd6879803153858c5e67622918"
+    "ecac1a6252ec2dfef79f47954474272962e68656c1f3459def423eaeeebac73b",
+    "6c24241f7fbf59f93f3097b89bcf70583aa869ea5d38169e1bfcf1125b6fa6b5"
   ],
   "./factory_detail.html": [
-    "284346ed5d92cb4c702724377fd9c6b0a0def955ee6163adc5b271cacecc4ef2",
-    "c973591fb5d0a771d7dd9e83b39977f9e845fa32a5b9a5a65d7755451d0da7ac"
+    "8d363ea6e302548aa18d0a31d16d7de8194770316ebe30459e0d85c6167359f5",
+    "1f0c5599902c947f2cdda04762583b8bbefc952ab0b6607c9870a4aaa40992a2"
   ],
   "./factory_edit_detail.html": [
-    "8872cc5414617abbc934d68a5386bebbfd2a1092e2783287f187bc5eec930cf1",
-    "8101dde817d98d10a0260e08aef5592ff1468457821d14efd3e836062bba247e"
+    "9f3803e2e61061d2a541e898e5a9679ec0fec4d9a44ce0f017cfdf4715da3f46",
+    "abc8a882678072075c9544eb79102d2c128166d300ac7a99e5f179527c4e3957"
   ],
   "./factory_edit_list.html": [
-    "93236ecb0b763a416d5e19eb5e988e6480c97c3515554554c2744ad0249ddd5f",
-    "b702e93fc8ce2372d3b8062474aadd6b7944bc343e6e889b4b861f23cb41b6e3"
+    "d331d6184c9f3b379cfabcab8c4f80e4a70744334c9ad5a62a812650c78d7457",
+    "7d2fddf7e67dbf0b3b4896aeb5c2843d7d00925d7f06516d8b024ea5fe3e26dc"
   ],
   "./factory_history.html": [
-    "101df5b27b1fa68072ab6a07e0e7ddf3a6ed0ac34a5029a6fc4445a272903aef",
-    "ed133f90c22f8e6fad8f2b4fe8d2d192c5d36b1d15a7faa9d86ed1276d3a4ede"
+    "ee6a7f567bb28481e6febb69dd622d5e2a1ff46a77d39444c1505da75cabd58e",
+    "4bd2955f214f1d22f05d4cb004732914f42de0643c277408ed196f3e16ada448"
   ],
   "./factory_home.html": [
-    "0aba99966d6f0de7328f042093a09ac050ff81e3b1b2ba7c923b7031b7fdbfd6",
-    "6cbda1684ec981f41bad6b2967477603fd46ef09171554ee7d62379cb5de57aa"
+    "ed16415c135438411b94cc6d8cf3dd28f641b33f7e40cf1d29cb94664724c5b7",
+    "1ba4bbf588c0402579568d5fdc60d77648d5d1038c808c2d4fc8273550a6bde4"
   ],
   "./factory_info.html": [
-    "c4ebc03b9dcfd299fe60b3fed83b894e0f01aeaa605b067e8a963105b30dab46",
-    "099fbe6f00ea6cef5b2cbf78dcd86e4deed01f12e507e01fe7f98544326c736e"
+    "0919a47c086582ea76704ae2d8cbdf6decca09a4a48e77cef07c44e43dda104c",
+    "6c03b25538e16e0e00b806c75b72e6369add2cc9b1c710e9ad5a747c53dbfcd8"
   ],
   "./factory_input.html": [
-    "4312bb96d266981ef8e66ece28fcd50c240c3cee5cbed021205efceb1319ad13",
-    "242671bbd5081cd0b97a3c9ee69c7102ffeba2bde50394d57dc3480c3755ae4a"
+    "f051b37526c093281daeeb1f2f2d766272c5fd9e03814b302b03257554931c1d",
+    "b91c14715d11c3280d3756da075a089219f09122524953effc5b35befbd5d5c1"
   ],
   "./factory_inspection.html": [
     "22a077925906d3f189702689063ab262db6c6acc88f5f856ab7a2d938df6ffd0",
     "1a57266ceed3af97ed1ac3e6862e2b11cc34d4dc4ba1edba1a768caee9bb4ff9"
   ],
   "./factory_search.html": [
-    "6a682abd33d60d10481a26399554ba21492cca9c26724c40733236e15108f457",
-    "df9ed6b98ee86a8a00293c1beb2274642576feb2abe848f1a19a918198029b40"
+    "d7044d560c244d8510c1a8db32d2baf3a175e822a4da7d4d0022b17b23fff380",
+    "1ca2a58a66aaceceba9a13f31f090c70afce490c2639d226adb9444b645af11f"
   ],
   "./faq.html": [
-    "59e3c5aaf8a3f2503dfa03d2e7945c8e65791f77c6503f5d5401b370f89d8d79",
-    "3f8897b3628dbcb940423ffc94a16519dda11b7b1ead579d2d20b13431983033"
+    "0372a55ffefe2525af3fdd95b071da336cc1a8a9257ff8d3bb4ccb688b15c063",
+    "1b1d9477fe2897884d5a54936407f7d0854afaaced18f10fd00616ac1b5d138d"
   ],
   "./fleet_check_sheet.html": [
-    "4f3c87d7b049f7dca83dd6be5b47c8886bc51851a70e9ff8f86cd5f659fa8a9d",
-    "8652e0101fab14e5eced046a2e1980e814a8d8f8cd5308dc6780c53b22094d0c"
+    "12af1d8b026978f3380c450e59fbfd18c35a7bb647fdcd6d761f8ee8276aa666",
+    "150392f639ba5c8f58406b5ea8f3247d117b70bb0ad68d2b26e6acb4909d1a7a"
   ],
   "./fleet-check-sheet.css": [
     "2949529d5139af1eaf96e233b6b37aca030134b48598045ec54f078fb0a03f5c",
@@ -235,8 +239,8 @@ const RELEASE_SHA256 = {
     "3a14b1a58ecec3d0cd78bf27d5f4dce76c45b2716e4cc4595090e23c46edc236"
   ],
   "./forgot_password.html": [
-    "4edde339f8d52b9745592cd24fcbcfefdbde21e2261be68d4fd02c9d55e0cf25",
-    "5204129703a13519c6640effb3e2d4e2aed859744da3898cb56b31e5c1adf431"
+    "43388da68836f52e6fe9f66ede140f12545f79743da9adaa107c41bb10ed02a0",
+    "d085b6c2d8ed460f6c81d85366c77c57c54e9a8063eb778b6e69ae740d7c6ca5"
   ],
   "./gemini-invoice-ocr.js": [
     "96b4d24691a84ffd58046fbf7270e0107cfd4eb27debb9a0f33c9f98f32b03d7",
@@ -247,44 +251,44 @@ const RELEASE_SHA256 = {
     "9ffd58d7d2dc31140cf93f26285c1af64f6f3ddc9f7c4b4bd9b07217f765e776"
   ],
   "./history.html": [
-    "8733b782a18c57f05bbd83364a2da7650b07c681b6828bdd67d330986f0878d5",
-    "4d29e465db9ff5e26d1f5dca186a8e3a062ca410ae2a776ebe73e79346b1841e"
+    "dc26e65c8f42e562673121e89724817c26b67d222da5ee599ea5568e9bfdfcec",
+    "3ff93455724286e17e3bd600146f5ea1f7d334d2ff8041ff278946d971214b7e"
   ],
   "./history_detail.html": [
-    "d3c563bf089ac2242d250d6aeb83a39c3e1a393d99ed1eb9abe7230c1fab000b",
-    "e413ae1f8f7f4d842902ad17375a013fbe24b6a712aea709da2ac73746067cb9"
+    "ea6a75b87c7b722037b3190de50451e58cb1b076b22b7a37d7170382d2e7e7ca",
+    "847ec7db13b47a796996ae5f1f7a90d60bccbb5aefeea2cd1ed9248a0b3bf96a"
   ],
   "./history_visibility_settings.html": [
-    "6f91729197a4d969af5a521a494cdbad31285a479319e7886f4e7bda45738cdf",
-    "a26dcf3d321042445ed1fdd04e6f2e8caa4447c0fbd0cd50117e22937ba538c6"
+    "d688ba1e1b4dd9fe3c7546e13b870e0d5d8b37485710d1cbcb2b66a8179caca2",
+    "bcd9f8beb2ea93d1d38102605fc8794255df66861b43f1c87f14e18b2b3e0678"
   ],
   "./index.html": [
-    "217add86ab29a08c6e02bd23628eb112b57cf2d8ab4f7ce7a2a9b44cbb644983",
-    "590d24f5ad9e922e0d861e3b386f5e5da4d1d3c0dc99caf098d232ee5da71149"
+    "88bfebd6ed1d0996e5c959e339fbb2713f87e335d2cd69d571d1b96bfcb04cad",
+    "7989c9db83b21af5748c2b7ce2dd047bc136679ac437799f2ea816657ac7f24a"
   ],
   "./inspection_biz.html": [
-    "019cec809284eb803af5cb7b86c2d0170b4dbc0d02103176d46e28722bb92b05",
-    "cc363bbfa058449c20263eeebdabe2d327186f81a85afce5770aa750badd5ef4"
+    "3fe29bc2b83ab5dec573b8ef3f529ddf0d4680894beb4fd29a4ab25231b795c8",
+    "5fa4b986bbee409987f7296e2f3a972126b141cef32474d558b49676479fd7e2"
   ],
   "./inspection_user.html": [
-    "7249fe6cb2df11ab261bc4b3e2fe1bb090517faa3ae10c61341bfc7c561a6a9c",
-    "8ce91d6b2b8c4cd2408e43995011891ccc993b897f5da5e5dd065551845a8c27"
+    "98a06083cc483694c19bc6a2f12654ad7369455e8aa186c0628a342a83fd55f2",
+    "5b1b481bcb4527c99f1bd5be622853f21f5fb0ac073c3d026d67e50e98635fa1"
   ],
   "./login.html": [
-    "adf220c08a491b2fc2e3cbbf95a2240dd667b6c133a25803f18b89a25376b112",
-    "9a0d0dd86d7e2c48e7f36698ef4f9435e246ab8bd4a76328e5e75193cb87f430"
+    "7b570b311f8fef034d58748a1b09300ec5bdb7d814c2410843ce2f9dd61959a0",
+    "4dfaa6c8931e719e0b4a0bacc8a2175181fb0842d9dc29d3b91e786c85d14e55"
   ],
   "./maintenance_input.html": [
-    "143be97fb8d21fb08da520259be6b61bfb302d1ed81f91efd4241c3a8813942a",
-    "678b00324eff1d245b3a815b29c56e9bab44a6167ad33a7be9bc9631809f9b08"
+    "483bfb8d4344f8c94c6ee6ebd31f1d002b44d538fd9d57e08c6a97760eeaee64",
+    "478681891817694fe12a94c34c7fcbd8f862bf87d99d22deb3f824c487d16751"
   ],
   "./manual.html": [
-    "3c411daee2b169febf6e8dd3b57598ddc7381a651c43a52fc4568dd717f372e7",
-    "57d4092cbe68e80752d6d409df7b799d6ad7736bd7a007704daf21c85d4d6afc"
+    "9e6372da6bf847eccb3def3b015b73a029bc884f00177932c8a665eec28331bc",
+    "cbd8d072f439a5ab6f2b25a9020119c65dde34e4eab195f4d6a4913680350924"
   ],
   "./offline.html": [
-    "2df1fb3c787a13b477d64e3195b3c7511518e473b3d11aa951278df3866f0596",
-    "39295fe4aafc7d1f2abbb90867c1ad5a2dc9e877592d572032ad203a88816456"
+    "8e7c6239219410b7861d40e8f09c5fd1a9f00b9a2e21ed6b895cb4b7bc46ffdf",
+    "7c51d5af54b4b37349c8ac894ddd38f3af98c0a69888a9712f8e103c4658b9b8"
   ],
   "./owner-platform.js": [
     "a550e285e9fab90f1409125cd689d938ddbae659444956701c16caf304e43de3",
@@ -295,20 +299,20 @@ const RELEASE_SHA256 = {
     "69a90f8ae41ce2234888dea1b5e9a3f68df7cffc13f499f83a0d55fe3e8ce669"
   ],
   "./privacy.html": [
-    "8cc3d0f60fc8d8fb755cf137d9e6b834895ff7ddc00a85738da3d348e0a8df53",
-    "9c94c8793cde36e46064b2617bf0c5f9205e50d9b88d190adba4cbc0b517ec3c"
+    "1404df6d2a22291d693e52368cafd385d8012ac9f3e5c6dfa2f048339913ba0e",
+    "929d66d1872e8bb3dd783fdbfcf5dc39b260e8b59f86623dcd09bb5229c61fc3"
   ],
   "./qr_scan.html": [
-    "14bb7c620f8a245029c9d2e60cbc8bbe26dd470de08cba7be6b73c302f47d863",
-    "f1bb51caa32ca8a540b2ea3387d740b244487ebd6f8e744c7c09ff14e4b3f791"
+    "a0aaed32f992564070359958baa7e074c422561ac8845b290f89261fef82b18d",
+    "221c27d5005841abe276d7be950438c928742de052314b31fc5276b3df9946a9"
   ],
   "./register.html": [
-    "4ce0395972384565f58f6b9cc16082df0a7643500cd2c0e0219d106f3e0cbb81",
-    "03bcdcf8596eb6a4d9410e87f6bddac4683a5e72bd0fd33c12e244fb652beb21"
+    "892c1f718a5d9d0469a8d90a66d8d4e51f1e9718f26437b921b91e418a38d3f6",
+    "11788e885fea63147a9eafc81728c8dfa7996e006a8ac2a58d0e92484be08f65"
   ],
   "./rental_fleet.html": [
-    "16be0d55a295e74936a4d93b91e45235b2a4dcc21c044b14ba18b73ad7be4278",
-    "4c978588b5ca363267b38172745d02be6838b2269bd2eb37bff7001ec0a5e7d4"
+    "2f9af9843f19c4318dc20fbf41972f994dc6701b826f1cbc8438b850879799df",
+    "702b917fbe1300466116e94d3431ee56819d6502f724da6b9dfa2699cc748f48"
   ],
   "./rental-fleet.css": [
     "ccf0e020e20fb8be802aa56a136cfbcb62a44d607431dd635de2ea1f890e963f",
@@ -323,60 +327,68 @@ const RELEASE_SHA256 = {
     "f9de37bcc70d9f94883f686a3fc03a59436f1362b392572b9746c8dce8507fd1"
   ],
   "./reset_password.html": [
-    "178eabae78001c234c3c12e2c935c62c5e0f6876eb15b8a0ae027916ba940c31",
-    "5ca896be48924d02b30fed2d6471dd706b538ec8ce5f8d37979db31be99ec6fd"
+    "3f29cfc6c66d94bb8ff8681856569ff65b862174b3a0debce9aef9b0286d5a5a",
+    "eb221e53ff02af9bd45588295cdc875b52f7696959d863511306a0fc86c9a591"
   ],
   "./ring-media-import.js": [
     "640d189cd264ac5b9060719f6eda573680b8c65cd6344e44c158e1aec89dbbea",
     "7d6821ff2bb52c70e2ca52ef2254e297300e3418f1aec160e98cc708d39308a8"
   ],
+  "./ring-vehicle-sync.js": [
+    "6d636ff63ef507ae23c3ab829816fd98065967f5b3609c141ee9a830201b2831",
+    "cc6c3ba54f02366fe64254ce4d5e62a2965359ed04a07bca22c757a5bf50ed9a"
+  ],
   "./splash.html": [
-    "b6ee3ba2dd936706838fa2a158d00ddd7046fb26af0e430c08bc278a9a6ec710",
-    "58a96d606a88306836e76b03a43511563768c0670fea28a3844b0ad815558388"
+    "f0b810b09a1a0bef7701374d10fefe4325a007121c2f1b468fc6981a4182cbae",
+    "98ca662f89363e8c88b73d4fd533cc84fd87275472182fb73b2dd14873ab2572"
   ],
   "./staff_admin.js": [
-    "3c224e5d1e051a051d834dc4671270198e7afb747b42a0b5a14ac002817ed39f",
-    "db9eabbaec7cd407ebbcc2580687acc5913996f215992e5a556a0af85f498852"
+    "a712f95017bd34d3ed400d5d5f9e33e6299279e1316e3e1a4fff29dcf0ffbd17",
+    "261397afe77377655e30daacc11abf15ac3466610235115be1ebcf9f121930bc"
   ],
   "./terms.html": [
-    "bd8cecfa61d272e6d58cb5b55d31bf0d1a421ca66b859e82158933c14671f360",
-    "d92c95fcfc76b47dc55e6ae2d387002a9915073c525bf30c265e1576e1b4db8a"
+    "6325256ceaa93c714c0b3322a37deb1a05299a5327725e79a4007296a53ff3de",
+    "468d1e83aa644e6c26f42633bb80f75a7ab5a2d1ae0eef9e1e2cdfd1877452aa"
   ],
   "./theme.js": [
     "97666500d6c405a3c61c3a54005e177fd965b442136c9600cc0a391427964eca",
     "b8f2a37c6dd7d89a0b1d5a209260cbb46157e0786deb46c52cfb89106ce4bf17"
   ],
   "./tokushoho.html": [
-    "f3521cbd6418bb744da58448f5706af2356d3829c1124e59bd23b4456ade9a96",
-    "eefc88060e2927c1ea312491295fb913b5c686f0483a93d46c485950a49b6013"
+    "3ebfead2d3a2d565134a8bc2f9db9a49ab820f7ce7776614d83bc925bb39616d",
+    "a306a58459175a063032219676937aacf178e819eb87e063429c4024e44d6487"
+  ],
+  "./user_detail.htm": [
+    "8df519d91289a3a38bc1f2708c5705783d83a3b35265491f9e6a19244133bbcc",
+    "be9c6a8ea52c2c0725dd9a633982500411d619a003bb3de3a604a626cdb7e299"
   ],
   "./user_detail.html": [
-    "24dd6315ed59136dea72481f18beb503737fb40b1e6a3a3da833e9e8bd0c9b89",
-    "b507edb84c034b8a784fdb0c55b44099366747615e340ecf443f3cf17fd64925"
+    "1deca9543297f906b4d3af7dd71b31684c6ae152fc2231fdaea388177a4be8cd",
+    "4ee0ba7f66e0858dd4956bdbbd352956a9bd5d9b3486b71c41bca7a45eebd0a9"
   ],
   "./user_fav_shop_edit.html": [
-    "5a6c30d9332a8db06a19d1721132bbb21ca5d1164ee69c8e2d6454123dd26e90",
-    "8311c35b87ad25c8a589eaf595edd473e57b2fe68cd5d86b58a1d34890694199"
+    "ea1c129245d93fe638ed7f196f9661092fc155b6ce1581c9b16aaa541a258df3",
+    "c60f91a94e3d023fb6a2a69a7cbfe136f00ce5eb4f37866beb0f3a01d0ac96f9"
   ],
   "./user_fav_shops.html": [
-    "193c4818b992c703186626d64acb6e60083b590762e1d726a7dad3075868d93b",
-    "53e9c87f3d0fb1584a354ec7b973b3e2575b2bdf33c547c627f3bb7ed9810f96"
+    "8aaf82a2e6cb943e430f367a37e09b7ee75950d0cc83bcaba848cebcad077e42",
+    "dd608b52b10c73b9bfef45b8359389ffadb55d6c45d6399bd96b77205c502609"
   ],
   "./user_history.html": [
-    "d71da0057074b65eda526f49ea3aed030d7a310e326956bf46e79223a3a6c5f1",
-    "c138bfd7c934960766221918589e37220e0a13caa7e52d7aa07a46bd135c2c83"
+    "86b8c9a0bb46362d46932684df5e0cf6240bc619ade81a4394ec66f1de5564db",
+    "04e44a58aa7f6009ba62c1ec7b6a13a50c7e6d02e368c4fae8d01169dac0ccf7"
   ],
   "./user_home.html": [
-    "814008080f6081c5f43f0d1de522033009d769863ec8bcffff1b1b9bc8250aca",
-    "00beb4c2464e20cfdd60d2f6d82cc1c2be96681f64c223ed35e2b85bf2968eab"
+    "3296520c435c728fd2a8a6bd87b95cff561f3ce2b42e3a527d2614202da20577",
+    "7d5620c197e5a56822003eb983ce91c5e47d94fbdc4e40e98730216294237e98"
   ],
   "./user_inspection.html": [
     "f558c677a8c8347f3f2c3606e7754e7c0154a5523bfa96ebb8c414f2a9f51187",
     "089a31ebbd1505ac14dec5655b9c7280ec49f2d1ed3d0b17abe3d1b5c5a93903"
   ],
   "./user_inspection_history.html": [
-    "7a3bf91da928bdb67d0b2bb84fef79ba0b12a24924d83d05532e7e34446de36c",
-    "24bbb34c283d5e8f035909bd1f8b7eeaa7661aa1d2d4f6c1d9a9bc3d8099b911"
+    "177c9ce71420f5095d1f024333ab9201aa34c97f41889c8e71dcbc45b6a5f70d",
+    "5d9a7e74665dd25944cf28f46b3c1876cd5d0671fe508e1bae672cf3031725dd"
   ],
   "./user_line_callback.html": [
     "d4097d3e9209455477be6ac25501bfdafec82bbb5d08bc777e91f746ed0b41a2",
@@ -387,28 +399,28 @@ const RELEASE_SHA256 = {
     "4da05a5938a61de9021337f35748e2d9f14747dcd35decaec752494f437d0104"
   ],
   "./user_mypage.html": [
-    "803c562d72cbbeb844322e1460f5f99b111ce20047342e631c19e5ca77d099d4",
-    "9e584bfaf8dbd55a61e071a0e37edd01d62dc6a754f15e7a1917bc0ed5fa0a26"
+    "d8b999b307a0d5e1215d1a0848b5c7cf8633b2f5c62276f6528f9ad40bcf5038",
+    "7f4167d3db64101c54c4e39d66b5cdb5fb411886831f54250054e2587f0e1057"
   ],
   "./user_past_vehicles.html": [
-    "f00e3275f42130c092f123ef2ba62ef5dbbe7d30a6dc33c89332430077c83ce5",
-    "bd493c9abadfecec60aca326093b429d2359a77bfc8120292c723984ab99b89e"
+    "f557828b9b7f7246d547b562e2ca74aba7efe849d00b4ce99884cf3aea183df9",
+    "f1eb52db58e35d6387b35e21784e31692b16b3474ad401c39e46eea87e7c4d63"
   ],
   "./user_sub_invite_accept.html": [
-    "79367fd294454b251355f49b976dfc714874345c93a6ab99eb6220e57310c19c",
-    "233e7758abd785e648373dd6b9353668e4a0c51ccb56cefb0751b50979bf8cb6"
+    "4a5b812a37015d5e03289c8f92c747785b4358efc71187caca2604f507f3fad6",
+    "9af0877ec2d3e22cb76f431b68b16cc74940f315bf816a62124178425f7c6958"
   ],
   "./vehicle_detail.html": [
-    "25002f8238de93d2df1efbd68d0ca863b247fc7d56979933a808c7c4e8415f71",
-    "cfd4bfe6210267676d5142eb9417cc30109a148f532e8ac1eaa5e35b716b49e8"
+    "d2bfa945bbdc34254f17149270ede920416a27eb103dddb7327f4fbd4900ef40",
+    "e664a2c8cee8c3e81f40570ac02a7fc30ac1529c115e005f7f4520babc5b45b3"
   ],
   "./vehicle_info.html": [
-    "ef4ce5e94016074e66aa259fae7c88a9fbc261500819e66a63ff13875aa62b6b",
-    "f5bdbc8d689e14fa44c315742638b7df28cfa0f159575598102f150b6073aa7f"
+    "9600d910c6dc77d8e1cf89790966eb78e6d50056acbdc677ffb81c6b4b1906c4",
+    "2cf4e424c80f2e18b592f2f6ddd149153324527de77945e0777f25e76145aa0a"
   ],
   "./vehicles.html": [
-    "e0be86e7152222b2c103009c0bc0e25e9a75ed4953c7df4eaf2d60afb0674dee",
-    "79a62994d8e939843e23000840c6386d15f05091b2e8979511306e2fbfd4d37e"
+    "ae28a0207cab8a46710fadb4b381e700a2dce3d8beb554b7f68abaee2eedc9e5",
+    "f055996dd84c8697f50478d056635907c5912ed2e5ea05f99c48fa50128067ed"
   ],
   "./vendor/pdfjs/pdf.min.mjs": [
     "410b149eae133506e6c3f2764e95d5d444fa706bbc450d6e63060ea7605c707d",
@@ -429,18 +441,6 @@ const RELEASE_SHA256 = {
   "./vin-search.js": [
     "9080f6763a29c15f3dcc102df07b185b074babfbbba180348a6bab14b75c8c05",
     "2818fc73715585324cca43bda8dec6745a962b4200ce57115a08ecb2a13a1d71"
-  ],
-  "./account_withdraw.html": [
-    "96dab381b7156908c593185737ac74f19740abc613239ce25e366e2f2cdefd91",
-    "559aac4f2c4d2ce63c13a7db0378abd2e3b3dbac4ba0b5d402a06cab60a3ef92"
-  ],
-  "./user_detail.htm": [
-    "3472934da0e179f4c554b9cd0137941824969d219fc002c64615efb23ef2ab45",
-    "8152d180e6a098b0e1dd704cab5b8d2371d9c3f397dc9982f6d2e89c2d11b68d"
-  ],
-  "./ring-vehicle-sync.js": [
-    "6d636ff63ef507ae23c3ab829816fd98065967f5b3609c141ee9a830201b2831",
-    "cc6c3ba54f02366fe64254ce4d5e62a2965359ed04a07bca22c757a5bf50ed9a"
   ]
 };
 const PRECACHE_KEYS = PRECACHE_URLS.map(url => new URL(url, self.location.href).href);

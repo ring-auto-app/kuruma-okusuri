@@ -160,7 +160,12 @@
             renderLocalStaff_();
             return;
         }
-        if (typeof showLoading === 'function') {
+        var key = staffLocalKey_(profile.shopId);
+        var cached = typeof safeJsonParse === 'function'
+            ? safeJsonParse(localStorage.getItem(key), [])
+            : [];
+        var hasCached = Array.isArray(cached) && cached.length > 0;
+        if (!hasCached && typeof showLoading === 'function') {
             showLoading('読込中', '読み込み中…');
         }
         try {
@@ -188,8 +193,10 @@
                 var merged = data.staffList.concat(local.filter(function (s) {
                     return !gasIds.has(s.loginId);
                 }));
+                try { localStorage.setItem(key, JSON.stringify(merged)); } catch (eSave) { /* optional */ }
                 renderTable_(merged);
             } else {
+                // Keep prior local staff; never paint a failed fetch as an empty roster.
                 renderLocalStaff_();
             }
         } catch (e) {
@@ -459,6 +466,8 @@
         }
         var addBtn = document.getElementById('addBtn');
         if (addBtn) addBtn.addEventListener('click', addStaff_);
+        // Paint cached staff first (warm / prior visit), then refresh in background.
+        renderLocalStaff_();
         loadStaffList_();
     }
 

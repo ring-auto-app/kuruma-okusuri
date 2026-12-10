@@ -11,11 +11,9 @@
 </head>
 <body>
   <p style="font:16px sans-serif;padding:24px;">整備履歴画面へ移動しています…</p>
-  <script src="app.js?v=20261209-v68r9-preview-fix6" integrity="sha256-xcGQw+YkOK8gyKzU25ANvRPizXQLRb1BRkG6k/JAZbM= sha256-A+7reEPWMWWE/L8j/NEH6hj36TC37a+lNChte7MgoZs="></script>
-  <script src="ring-vehicle-sync.js?v=20261209-v68r9-preview-fix6" integrity="sha256-bWNv9j71B64jw6uCmBb9mAZZZ/WzYJwUHumoMCAbKDE= sha256-zGw7pU8CNm/mQlTOTV5iopZTWe0EoHvKIsdXpb9Q7Zo=" defer></script>
   <script>
     (function () {
-      var allowed = new Set(['user_history.html', 'user_home.html', 'index.html', 'login.html']);
+      var allowed = { 'user_history.html': 1, 'user_home.html': 1, 'index.html': 1, 'login.html': 1 };
       function safeVin(raw) {
         if (!raw) return '';
         var vin = String(raw).trim();
@@ -23,7 +21,17 @@
         if (!/^[A-Za-z0-9][A-Za-z0-9.\-]*$/.test(vin)) return '';
         return vin;
       }
-      if (typeof getCurrentProfile !== 'function' || !getCurrentProfile()) {
+      function hasUserSession() {
+        try {
+          var cur = JSON.parse(localStorage.getItem('nappy_current_user') || 'null');
+          if (cur && cur.userId && (!cur.shopId || cur.shopType === 'user' || cur.role === 'user')) return true;
+          var slot = JSON.parse(localStorage.getItem('ring_user_profile') || 'null');
+          if (slot && slot.token && slot.profile && slot.profile.userId) return true;
+          if (localStorage.getItem('ring_user_token')) return true;
+        } catch (e) { /* ignore */ }
+        return false;
+      }
+      if (!hasUserSession()) {
         window.location.replace('login.html?tab=user');
         return;
       }
@@ -33,7 +41,7 @@
         ? 'user_history.html?vin=' + encodeURIComponent(vin)
         : 'user_home.html';
       var base = target.split('?')[0];
-      if (!allowed.has(base)) {
+      if (!allowed[base]) {
         window.location.replace('user_home.html');
         return;
       }
